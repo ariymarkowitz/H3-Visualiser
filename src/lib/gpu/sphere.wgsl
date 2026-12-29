@@ -4,7 +4,12 @@
 @group(0) @binding(1) var side: texture_2d<f32>;
 @group(0) @binding(2) var smooth_sampler: sampler;
 
-struct Look { opacity: f32, outline: f32 }
+struct Look {
+  opacity: f32,
+  outline: f32,
+  // The part of the texture drawn to, along each side.
+  scale: f32,
+}
 @group(0) @binding(3) var<uniform> look: Look;
 
 @vertex
@@ -14,7 +19,9 @@ fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
 
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  let limit = textureSampleLevel(side, smooth_sampler, position.xy / frame.viewport, 0.0) * look.opacity;
+  // Kept off the edge of the part drawn to, past which there is nothing to blend with.
+  let texel = clamp(position.xy * look.scale, vec2f(0.5), ceil(frame.viewport * look.scale) - 0.5);
+  let limit = textureSampleLevel(side, smooth_sampler, texel / frame.viewport, 0.0) * look.opacity;
 
   // Distance of the view ray from the origin gives the outline and rim shading.
   let offset = (position.xy - frame.viewport / 2.0) * frame.pixel;

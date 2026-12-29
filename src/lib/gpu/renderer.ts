@@ -1,6 +1,6 @@
 import { CoreWorker, packMatrices, type DomainRequest, type DomainResult, type TreeRequest, type TreeResult } from '../core/core'
 import { lorentz } from '../math/h3-math'
-import { mId, minv, mmul, mnormalize, type CMat, type Vec3 } from '../math/math'
+import { cequal, mId, minv, mmul, mnormalize, type CMat, type Vec3 } from '../math/math'
 import { OrbitCamera, TAN_HALF_FOV } from './camera'
 import commonCode from './common.wgsl?raw'
 import domainCode from './domain.wgsl?raw'
@@ -45,9 +45,22 @@ const MAX_VERTICES = 600_000
 // limit set is drawn at a lower resolution if needed to stay near it.
 const SLOW_FRAME = 15
 const FAST_FRAME = 10
+const TARGET_FRAME = 12.5
 const MIN_SCALE = 0.35
-// How long to wait after the last movement before drawing at full resolution.
+// How long to wait after the last movement before drawing at full resolution. That
+// can take several frames' worth of time, so it is done in strips, one per frame,
+// and dropped if anything moves.
 const SETTLE_MS = 120
+const STRIPS = 12
+
+// If the limit set is too slow to draw at full resolution, it is also stored on a
+// cube map, to draw from while the view turns. Its faces are filled in strips, with
+// this many per frame.
+const MAX_STORE_SIZE = 1536
+const FACE_STRIPS = 24
+const STORE_STRIPS = 6 * FACE_STRIPS
+const IDLE_STORE_RATE = 4
+const MOVING_STORE_RATE = 1
 
 const FRAME_FLOATS = 76
 const LIMIT_FLOATS = 32
@@ -67,6 +80,7 @@ export class Renderer {
 
   #frameUniform: GPUBuffer
   #limitUniform: GPUBuffer
+  #storeUniform: GPUBuffer
   #axesUniform: GPUBuffer
   #domainUniform: GPUBuffer
   #lookUniforms: { back: GPUBuffer; front: GPUBuffer }
@@ -80,6 +94,8 @@ export class Renderer {
   #nodePipeline: GPURenderPipeline
   #axisPipeline: GPURenderPipeline
   #limitPipeline: GPURenderPipeline
+  #storePipeline: GPURenderPipeline
+  #storedPipeline: GPURenderPipeline
   #domainLayout: GPUBindGroupLayout
   #domainPipelines: { lines: GPURenderPipeline; faces: GPURenderPipeline[] }
   #spherePipeline: GPURenderPipeline
@@ -94,19 +110,31 @@ export class Renderer {
   #domainBuffers: GPUBuffer[] = []
   #axisBindings: { frame: GPUBindGroup; axes: GPUBindGroup }
   #targets:
-    | { color: GPUTexture; depth: GPUTexture; front: GPUTexture; back: GPUTexture; sides: { back: GPUBindGroup; front: GPUBindGroup }; scale: number }
+    | { color: GPUTexture; depth: GPUTexture; front: GPUTexture; back: GPUTexture; sides: { back: GPUBindGroup; front: GPUBindGroup } }
     | undefined
 
   #treeWorker = new CoreWorker<TreeRequest, TreeResult>(r => this.#setTree(r))
   #domainWorker = new CoreWorker<DomainRequest, DomainResult>(r => this.#setDomain(r))
 
   #look: Look | undefined
+  // The stored limit set, and how many strips of it are filled.
+  #store: { texture: GPUTexture; view: GPUBindGroup } | undefined
+  #storeBindings: GPUBindGroup | undefined
+  #storedStrips = 0
+  #lastDomain = 0
+
   #transform: CMat = mId()
+  // Whether #transform moves anything.
+  #moved = false
   #dirty = true
   #scale = 1
   // Running average.
-  #frameTime = (SLOW_FRAME + FAST_FRAME) / 2
+  #frameTime = TARGET_FRAME
+  // Below 1 if the limit set shown isn't exact. It is 0 if it came from the store.
   #drawnScale = 1
+  // Strips of the limit set drawn at full resolution since the last movement.
+  #strips = 0
+  #lastDone = 0
   #lastMotion = 0
   #lastFrame = 0
   #inFlight = 0
@@ -131,6 +159,7 @@ export class Renderer {
       device.createBuffer({ size: 4 * floats, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     this.#frameUniform = uniform(FRAME_FLOATS)
     this.#limitUniform = uniform(LIMIT_FLOATS)
+    this.#storeUniform = uniform(LIMIT_FLOATS)
     this.#axesUniform = uniform(12)
     this.#domainUniform = uniform(DOMAIN_FLOATS)
     this.#lookUniforms = { back: uniform(4), front: uniform(4) }
@@ -178,6 +207,16 @@ export class Renderer {
       layout: 'auto',
       vertex: { module: limit, entryPoint: 'vertex' },
       fragment: { module: limit, entryPoint: 'fragment', targets: [{ format: LIMIT_FORMAT }, { format: LIMIT_FORMAT }] },
+    })
+    this.#storePipeline = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: limit, entryPoint: 'storeVertex' },
+      fragment: { module: limit, entryPoint: 'storeFragment', targets: [{ format: LIMIT_FORMAT }] },
+    })
+    this.#storedPipeline = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: limit, entryPoint: 'vertex' },
+      fragment: { module: limit, entryPoint: 'storedFragment', targets: [{ format: LIMIT_FORMAT }, { format: LIMIT_FORMAT }] },
     })
     const over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
     this.#spherePipeline = device.createRenderPipeline({
@@ -234,10 +273,14 @@ export class Renderer {
   // Moves everything by an isometry. This costs nothing beyond drawing a frame.
   setTransform(m: CMat) {
     this.#transform = mnormalize(m)
+    this.#moved = !mId().every((z, i) => cequal(z, m[i]))
     this.invalidate()
   }
 
   setLook(look: Look) {
+    const old = this.#look
+    const colors = (l: Look) => JSON.stringify([l.limitSet, l.letters, l.foreground])
+    if (!old || colors(old) !== colors(look)) this.#storedStrips = 0
     this.#look = look
     this.#device.queue.writeBuffer(this.#axesUniform, 0, new Float32Array(look.axes.flatMap(c => [...c, 1])))
     this.invalidate()
@@ -267,9 +310,16 @@ export class Renderer {
     if (this.#dirty) {
       this.#dirty = false
       this.#lastMotion = time
-      this.#draw(this.#scale)
+      this.#strips = 0
+      if (this.#storeReady()) this.#draw(1, 'stored')
+      else this.#draw(this.#scale)
     } else if (this.#drawnScale < 1 && time - this.#lastMotion > SETTLE_MS) {
-      this.#draw(1)
+      if (this.#strips < STRIPS) this.#drawStrip(this.#strips++)
+      else this.#draw(1, 'ready')
+    } else if (this.#storeWanted()) {
+      const encoder = this.#device.createCommandEncoder()
+      this.#fillStore(encoder, IDLE_STORE_RATE)
+      this.#submit(encoder)
     }
   }
 
@@ -353,6 +403,14 @@ export class Renderer {
       2: steps,
       3: points,
     })
+    this.#storeBindings = this.#bind(this.#storePipeline, 0, {
+      0: this.#frameUniform,
+      1: this.#storeUniform,
+      2: steps,
+      3: points,
+    })
+    this.#storedStrips = 0
+    this.#lastDomain = performance.now()
     this.#outlineBindings = this.#device.createBindGroup({
       layout: this.#domainLayout,
       entries: [this.#frameUniform, this.#domainUniform, outline].map((buffer, binding) => ({ binding, resource: { buffer } })),
@@ -378,28 +436,27 @@ export class Renderer {
     this.#targets = undefined
   }
 
-  // The textures drawn to, with the limit set's at `scale` times the canvas size.
-  #getTargets(scale: number) {
-    if (this.#targets?.scale === scale) return this.#targets
-    this.#destroyTargets()
+  // The textures drawn to, all the size of the canvas. The limit set uses the top
+  // left of its own, so that its resolution can change without remaking them.
+  #getTargets() {
+    if (this.#targets) return this.#targets
     const { width, height } = this.#canvas
-    const texture = (format: GPUTextureFormat, usage: number, scale: number, sampleCount: number) =>
+    const texture = (format: GPUTextureFormat, usage: number, sampleCount: number) =>
       this.#device.createTexture({
-        size: [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))],
+        size: [width, height],
         format,
         sampleCount,
         usage: usage | GPUTextureUsage.RENDER_ATTACHMENT,
       })
-    const [front, back] = [0, 1].map(() => texture(LIMIT_FORMAT, GPUTextureUsage.TEXTURE_BINDING, scale, 1))
+    const [front, back] = [0, 1].map(() => texture(LIMIT_FORMAT, GPUTextureUsage.TEXTURE_BINDING, 1))
     const side = (view: GPUTexture, look: GPUBuffer) =>
       this.#bind(this.#spherePipeline, 0, { 0: this.#frameUniform, 1: view.createView(), 2: this.#sampler, 3: look })
     return (this.#targets = {
-      color: texture(navigator.gpu.getPreferredCanvasFormat(), 0, 1, SAMPLES),
-      depth: texture(DEPTH_FORMAT, 0, 1, SAMPLES),
+      color: texture(navigator.gpu.getPreferredCanvasFormat(), 0, SAMPLES),
+      depth: texture(DEPTH_FORMAT, 0, SAMPLES),
       front,
       back,
       sides: { back: side(back, this.#lookUniforms.back), front: side(front, this.#lookUniforms.front) },
-      scale,
     })
   }
 
@@ -425,11 +482,26 @@ export class Renderer {
 
     const domain = this.#domain
     if (!domain) return
+    const toDomain = this.#writeLimit(this.#limitUniform, look, domain, this.#transform, scale)
+
+    if (look.domain) {
+      queue.writeBuffer(this.#domainUniform, 0, new Float32Array([...lorentz(toDomain), ...look.domain, DOMAIN_OPACITY]))
+    }
+
+    // A limit set covering the whole sphere has no gaps to see the tree through,
+    // so it is made fainter.
+    const [back, front] = !look.translucent ? [1, 1] : domain.full ? [0.5, 0.15] : [0.6, 0.4]
+    queue.writeBuffer(this.#lookUniforms.back, 0, new Float32Array([back, 0, scale]))
+    queue.writeBuffer(this.#lookUniforms.front, 0, new Float32Array([front, 1, scale]))
+  }
+
+  // Returns the isometry taking the domain to where it is drawn.
+  #writeLimit(buffer: GPUBuffer, look: Look, domain: DomainResult, transform: CMat, scale: number): CMat {
     const l = new Float32Array(LIMIT_FLOATS)
     const u = new Uint32Array(l.buffer)
     const b = domain.base
     const base = [0, 2, 4, 6].map(i => ({ re: b[i], im: b[i + 1] })) as CMat
-    const toDomain = mmul(this.#transform, base)
+    const toDomain = mmul(transform, base)
     l.set(minv(toDomain).flatMap(z => [z.re, z.im]), 0)
     for (let i = 0; i < 4; i++) l.set(look.letters[i] ?? look.foreground, 8 + 4 * i)
     const pointCount = domain.points.byteLength / 16
@@ -442,24 +514,125 @@ export class Renderer {
     l[29] = pointCount <= 2 ? 3 : 1
     u[30] = domain.full ? 1 : 0
     u[31] = domain.complete ? 96 : 24
-    queue.writeBuffer(this.#limitUniform, 0, l)
-
-    if (look.domain) {
-      queue.writeBuffer(this.#domainUniform, 0, new Float32Array([...lorentz(toDomain), ...look.domain, DOMAIN_OPACITY]))
-    }
-
-    // A limit set covering the whole sphere has no gaps to see the tree through,
-    // so it is made fainter.
-    const [back, front] = !look.translucent ? [1, 1] : domain.full ? [0.5, 0.15] : [0.6, 0.4]
-    queue.writeBuffer(this.#lookUniforms.back, 0, new Float32Array([back, 0]))
-    queue.writeBuffer(this.#lookUniforms.front, 0, new Float32Array([front, 1]))
+    this.#device.queue.writeBuffer(buffer, 0, l)
+    return toDomain
   }
 
-  #draw(scale: number) {
+  // Texels along each side of a face of the store.
+  get #storeSize() {
+    const { width, height } = this.#canvas
+    return Math.min(MAX_STORE_SIZE, 256 * Math.ceil(Math.min(width, height) / 256))
+  }
+
+  // Whether to carry on filling the store.
+  #storeWanted(): boolean {
+    return this.#scale < 1 && !this.#moved && this.#storedStrips < STORE_STRIPS && !!this.#storeBindings
+      && this.#look!.limitSet !== 'off'
+      // The group may be about to change again.
+      && performance.now() - this.#lastDomain > SETTLE_MS
+  }
+
+  // Whether the store can be drawn from, and is sharper than the limit set would be
+  // if it was worked out in the time there is.
+  #storeReady(): boolean {
+    if (this.#moved || !this.#store || this.#storedStrips < STORE_STRIPS) return false
+    const pixel = ((2 * TAN_HALF_FOV) / this.#canvas.height) * this.camera.height
+    return this.#scale < 1 && (pixel * this.#store.texture.width) / 2 >= this.#scale
+  }
+
+  #fillStore(encoder: GPUCommandEncoder, strips: number) {
+    const size = this.#storeSize
+    if (this.#store?.texture.width !== size) {
+      this.#store?.texture.destroy()
+      const texture = this.#device.createTexture({
+        size: [size, size, 6],
+        format: LIMIT_FORMAT,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+      })
+      const view = this.#bind(this.#storedPipeline, 0, {
+        0: this.#frameUniform,
+        1: this.#limitUniform,
+        4: texture.createView({ dimension: 'cube' }),
+        5: this.#sampler,
+      })
+      this.#store = { texture, view }
+      this.#storedStrips = 0
+    }
+    if (this.#storedStrips === 0) this.#writeLimit(this.#storeUniform, this.#look!, this.#domain!, mId(), 1)
+    const end = Math.min(this.#storedStrips + strips, STORE_STRIPS)
+    for (; this.#storedStrips < end; this.#storedStrips++) {
+      const face = Math.floor(this.#storedStrips / FACE_STRIPS)
+      const strip = this.#storedStrips % FACE_STRIPS
+      const [top, bottom] = [strip, strip + 1].map(i => Math.round((size * i) / FACE_STRIPS))
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: this.#store.texture.createView({ dimension: '2d', baseArrayLayer: face, arrayLayerCount: 1 }),
+          loadOp: strip === 0 ? 'clear' : 'load',
+          storeOp: 'store',
+        }],
+      })
+      pass.setScissorRect(0, top, size, bottom - top)
+      pass.setPipeline(this.#storePipeline)
+      pass.setBindGroup(0, this.#storeBindings!)
+      pass.draw(3, 1, 0, face)
+      pass.end()
+    }
+  }
+
+  // Draws the limit set to its textures, at `scale` times the size of the canvas.
+  // If given a strip, draws only that part and keeps the rest.
+  #drawLimit(encoder: GPUCommandEncoder, scale: number, stored = false, strip?: number) {
+    const { front, back } = this.#getTargets()
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [front, back].map(t => ({
+        view: t.createView(),
+        loadOp: strip === undefined ? 'clear' as const : 'load' as const,
+        storeOp: 'store' as const,
+      })),
+    })
+    if (this.#limitBindings && this.#look!.limitSet !== 'off') {
+      const [width, height] = [front.width, front.height].map(n => Math.ceil(n * scale))
+      pass.setViewport(0, 0, width, height, 0, 1)
+      if (strip !== undefined) {
+        const [top, bottom] = [strip, strip + 1].map(i => Math.round((height * i) / STRIPS))
+        pass.setScissorRect(0, top, width, bottom - top)
+      }
+      pass.setPipeline(stored ? this.#storedPipeline : this.#limitPipeline)
+      pass.setBindGroup(0, stored ? this.#store!.view : this.#limitBindings)
+      pass.draw(3)
+    }
+    pass.end()
+  }
+
+  #drawStrip(strip: number) {
+    if (strip === 0) this.#writeUniforms(this.#look!, 1)
+    const encoder = this.#device.createCommandEncoder()
+    this.#drawLimit(encoder, 1, false, strip)
+    this.#submit(encoder)
+  }
+
+  // Submits commands, and calls ondone with how long they took on the GPU.
+  #submit(encoder: GPUCommandEncoder, ondone?: (time: number) => void) {
+    const start = performance.now()
+    this.#device.queue.submit([encoder.finish()])
+    this.#inFlight++
+    this.#device.queue.onSubmittedWorkDone().then(() => {
+      this.#inFlight--
+      // Not counting the wait for the frame before.
+      const now = performance.now()
+      const time = now - Math.max(start, this.#lastDone)
+      this.#lastDone = now
+      if (!this.#disposed) ondone?.(time)
+    })
+  }
+
+  // Draws a frame, with the limit set at the given resolution. It is worked out
+  // exactly, or taken from the store, or its textures are ready and already hold it.
+  #draw(scale: number, source: 'exact' | 'stored' | 'ready' = 'exact') {
     const look = this.#look!
     const device = this.#device
-    const targets = this.#getTargets(scale)
-    this.#drawnScale = scale
+    const targets = this.#getTargets()
+    this.#drawnScale = source === 'stored' ? 0 : scale
     this.#writeUniforms(look, scale)
     const encoder = device.createCommandEncoder()
 
@@ -476,19 +649,8 @@ export class Renderer {
       pass.end()
     }
 
-    const limitPass = encoder.beginRenderPass({
-      colorAttachments: [targets.front, targets.back].map(t => ({
-        view: t.createView(),
-        loadOp: 'clear' as const,
-        storeOp: 'store' as const,
-      })),
-    })
-    if (this.#limitBindings && look.limitSet !== 'off') {
-      limitPass.setPipeline(this.#limitPipeline)
-      limitPass.setBindGroup(0, this.#limitBindings)
-      limitPass.draw(3)
-    }
-    limitPass.end()
+    if (source !== 'ready') this.#drawLimit(encoder, scale, source === 'stored')
+    if (source === 'exact' && this.#storeWanted()) this.#fillStore(encoder, MOVING_STORE_RATE)
 
     const [r, g, b] = look.background
     const pass = encoder.beginRenderPass({
@@ -535,25 +697,22 @@ export class Renderer {
     pass.draw(3)
     pass.end()
 
-    const start = performance.now()
-    device.queue.submit([encoder.finish()])
-    this.#inFlight++
-    device.queue.onSubmittedWorkDone().then(() => {
-      this.#inFlight--
-      if (!this.#disposed && scale === this.#scale) this.#adapt(performance.now() - start)
+    this.#submit(encoder, time => {
+      if (source === 'exact' && scale === this.#scale) this.#adapt(time)
     })
   }
 
   #adapt(time: number) {
     const average = (this.#frameTime = 0.85 * this.#frameTime + 0.15 * time)
-    // Steps of a fixed ratio, so textures aren't remade for every small change.
     let scale = this.#scale
-    if (average > SLOW_FRAME) scale = Math.max(MIN_SCALE, scale * 0.8)
+    // Far too slow, so go straight to about the right resolution.
+    if (time > 1.5 * SLOW_FRAME) scale = Math.max(MIN_SCALE, scale * Math.sqrt(TARGET_FRAME / time))
+    else if (average > SLOW_FRAME) scale = Math.max(MIN_SCALE, scale * 0.8)
     else if (average < FAST_FRAME) scale = Math.min(1, scale * 1.25)
     if (scale === this.#scale) return
     this.#scale = scale
     // Starting between the two limits, so it takes several frames to change again.
-    this.#frameTime = (SLOW_FRAME + FAST_FRAME) / 2
+    this.#frameTime = TARGET_FRAME
   }
 }
 

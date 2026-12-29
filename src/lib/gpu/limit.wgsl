@@ -200,11 +200,15 @@ fn addressColor(word: Word) -> vec3f {
 fn surface(u: vec3f, depth: f32, facing: f32) -> vec4f {
   let pixel = frame.pixel * depth / limit.scale;
   let address = locate(u, pixel);
-  // Seen at a slant, a pixel covers more of the sphere.
-  let d = address.distance / pixel * sqrt(max(facing, 0.04));
+  return line(addressColor(address.word), address.distance / pixel, u, facing);
+}
+
+// Colors a point u whose distance from the limit set is d pixels.
+fn line(color: vec3f, d: f32, u: vec3f, facing: f32) -> vec4f {
   let half = limit.lineWidth * frame.density * limit.scale;
-  let alpha = 1.0 - smoothstep(half - 0.6, half + 0.6, d);
-  return vec4f(fog(addressColor(address.word), u, 0.5) * alpha, alpha);
+  // Seen at a slant, a pixel covers more of the sphere.
+  let alpha = 1.0 - smoothstep(half - 0.6, half + 0.6, d * sqrt(max(facing, 0.04)));
+  return vec4f(fog(color, u, 0.5) * alpha, alpha);
 }
 
 @vertex
@@ -217,21 +221,90 @@ struct Sides {
   @location(1) back: vec4f,
 }
 
-@fragment
-fn fragment(@builtin(position) position: vec4f) -> Sides {
-  var out: Sides;
-  let offset = (position.xy / limit.scale - frame.viewport / 2.0) * frame.pixel;
+// Where the view ray through a pixel meets the sphere.
+struct Hits {
+  // Distances along the view direction, which are negative behind the eye.
+  near: f32,
+  far: f32,
+  ray: vec3f,
+  // Cosine of the angle between the ray and the sphere's normal.
+  facing: f32,
+}
+
+fn castRay(position: vec2f) -> Hits {
+  var out = Hits(-1.0, -1.0, vec3f(0.0), 0.0);
+  let offset = (position / limit.scale - frame.viewport / 2.0) * frame.pixel;
   let ray = frame.forward + offset.x * frame.right - offset.y * frame.up;
   let a = dot(ray, ray);
   let b = dot(ray, frame.eye);
   let disc = b * b - a * frame.outside;
   if (disc <= 0.0 || limit.pointCount == 0u) { return out; }
   let root = sqrt(disc);
-  let far = (root - b) / a;
   // Avoids cancellation when the eye is close to the sphere.
-  let near = frame.outside / (root - b);
-  let facing = root / sqrt(a);
-  if (near > 0.0) { out.front = surface(normalize(frame.eye + near * ray), near, facing); }
-  if (far > 0.0) { out.back = surface(normalize(frame.eye + far * ray), far, facing); }
+  return Hits(frame.outside / (root - b), (root - b) / a, ray, root / sqrt(a));
+}
+
+@fragment
+fn fragment(@builtin(position) position: vec4f) -> Sides {
+  var out: Sides;
+  let hits = castRay(position.xy);
+  if (hits.near > 0.0) { out.front = surface(normalize(frame.eye + hits.near * hits.ray), hits.near, hits.facing); }
+  if (hits.far > 0.0) { out.back = surface(normalize(frame.eye + hits.far * hits.ray), hits.far, hits.facing); }
+  return out;
+}
+
+// The limit set can also be stored on a cube map, which is quicker to draw from
+// when only the camera moves. Each texel has the color of its point, and its
+// distance from the limit set in units of this many texels.
+const STORED_RANGE = 24.0;
+
+@group(0) @binding(4) var stored: texture_cube<f32>;
+@group(0) @binding(5) var stored_sampler: sampler;
+
+struct FaceVarying {
+  @builtin(position) position: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) @interpolate(flat) face: u32,
+}
+
+@vertex
+fn storeVertex(@builtin(vertex_index) i: u32, @builtin(instance_index) face: u32) -> FaceVarying {
+  let p = vec2f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0);
+  return FaceVarying(vec4f(p, 0.0, 1.0), vec2f(p.x, -p.y), face);
+}
+
+@fragment
+fn storeFragment(in: FaceVarying) -> @location(0) vec4f {
+  let texel = dpdx(in.uv.x);
+  let u = in.uv.x;
+  let v = in.uv.y;
+  var p = vec3f(-u, -v, -1.0);
+  switch in.face {
+    case 0u: { p = vec3f(1.0, -v, -u); }
+    case 1u: { p = vec3f(-1.0, -v, u); }
+    case 2u: { p = vec3f(u, 1.0, v); }
+    case 3u: { p = vec3f(u, -1.0, -v); }
+    case 4u: { p = vec3f(u, -v, 1.0); }
+    default: {}
+  }
+  // Texels cover less of the sphere towards the corners.
+  let address = locate(normalize(p), texel * pow(dot(p, p), -0.75));
+  return vec4f(addressColor(address.word), address.distance / (STORED_RANGE * texel));
+}
+
+fn storedSurface(u: vec3f, depth: f32, facing: f32) -> vec4f {
+  let found = textureSampleLevel(stored, stored_sampler, u, 0.0);
+  // Too far away for its distance to be known.
+  if (found.a > 0.995) { return vec4f(0.0); }
+  let texel = 2.0 / f32(textureDimensions(stored).x);
+  return line(found.rgb, found.a * STORED_RANGE * texel / (frame.pixel * depth), u, facing);
+}
+
+@fragment
+fn storedFragment(@builtin(position) position: vec4f) -> Sides {
+  var out: Sides;
+  let hits = castRay(position.xy);
+  if (hits.near > 0.0) { out.front = storedSurface(normalize(frame.eye + hits.near * hits.ray), hits.near, hits.facing); }
+  if (hits.far > 0.0) { out.back = storedSurface(normalize(frame.eye + hits.far * hits.ray), hits.far, hits.facing); }
   return out;
 }
