@@ -26,6 +26,26 @@
   let showDomain = $state(false)
   let status: Status | undefined = $state()
 
+  const guesses = {
+    finite: 'Looks geometrically finite',
+    singly: 'Looks singly degenerate',
+    doubly: 'Looks doubly degenerate',
+    full: 'Limit set looks like the whole sphere',
+    part: 'Limit set looks like part of the sphere',
+  }
+
+  let showDetails = $state(false)
+  let details: [string, string][] = $derived.by(() => {
+    if (!status) return []
+    if (status.proof) {
+      return [['Reason', status.proof === 'rotation' ? 'has a rotation of infinite order' : 'breaks Jørgensen’s inequality']]
+    }
+    if (status.discrete) {
+      return [...status.type?.details ?? [], ['Dirichlet domain', status.faces > 0 ? `${status.faces} faces` : 'whole ball']]
+    }
+    return [['Dirichlet domain', status.outlined ? `unfinished at ${status.faces} faces` : 'none found']]
+  })
+
   let isoFocus: { id: number; elt: number } | undefined = $state()
 
   let focusedComplex = $derived.by(() => {
@@ -80,17 +100,26 @@
         <div class="status">
           {status.edges.toLocaleString()} edges{status.truncated ? ' (limit reached)' : ''}<br>
           {#if status.discrete}
-            Dirichlet domain: {status.faces > 0 ? `${status.faces} faces` : 'whole ball'}
-            {#if status.fullSphere}<br>Limit set: whole sphere{/if}
+            {status.type?.name ?? 'Discrete'}
           {:else if status.proof}
-            Not discrete:<br>
-            {status.proof === 'rotation' ? 'has a rotation of infinite order' : 'breaks Jørgensen’s inequality'}
-          {:else if status.outlined}
-            Dirichlet domain: unfinished at {status.faces} faces<br>
-            (may be infinite, or not discrete)
+            Not discrete
+          {:else if status.imprecise}
+            Matrix entries too large to tell<br>
+            if the group is discrete
+          {:else if status.guess}
+            {guesses[status.guess]}
           {:else}
-            No Dirichlet domain found<br>
-            (may not be discrete)
+            Unknown (may not be discrete)
+          {/if}
+          {#if details.length > 0}
+            <details bind:open={showDetails}>
+              <summary>Details</summary>
+              <dl>
+                {#each details as [label, value] (label)}
+                  <dt>{label}</dt><dd>{value}</dd>
+                {/each}
+              </dl>
+            </details>
           {/if}
         </div>
       {/if}
@@ -281,6 +310,28 @@ main {
   @media screen and (max-width: 600px) {
     font-size: 11px;
   }
+}
+
+.status summary {
+  width: fit-content;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.status dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  gap: 0 10px;
+  margin: 0;
+}
+
+.status dt {
+  opacity: 0.7;
+}
+
+.status dd {
+  margin: 0;
 }
 
 .github {

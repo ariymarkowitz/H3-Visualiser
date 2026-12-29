@@ -6,13 +6,16 @@
 //! build function, then read its results through the pointer functions. Results
 //! are valid until the next build.
 
+pub mod classify;
 pub mod discrete;
 pub mod domain;
+pub mod guess;
 pub mod math;
 pub mod tree;
 
 use discrete::Proof;
 use domain::Domain;
+use guess::Guess;
 use math::M;
 use std::cell::RefCell;
 use tree::Tree;
@@ -26,6 +29,9 @@ struct State {
     /// [label, length] per generator.
     generators: Vec<[f32; 2]>,
     domain: Domain,
+    /// A line with the rough type of the group, then a line with the label and value of
+    /// each detail, with a tab between. Empty if the type isn't known.
+    class: String,
 }
 
 thread_local! {
@@ -72,6 +78,18 @@ getters! {
         Some(Proof::Jorgensen) => 1,
         Some(Proof::Rotation) => 2,
     };
+    // 0 if there is none.
+    group_guess: u32 = |s| match s.domain.guess {
+        None => 0,
+        Some(Guess::GeometricallyFinite) => 1,
+        Some(Guess::SinglyDegenerate) => 2,
+        Some(Guess::DoublyDegenerate) => 3,
+        Some(Guess::FullLimitSet) => 4,
+        Some(Guess::PartLimitSet) => 5,
+    };
+    class_ptr: *const u8 = |s| s.class.as_ptr();
+    class_len: usize = |s| s.class.len();
+    domain_imprecise: bool = |s| s.domain.imprecise;
     limit_set_full: bool = |s| s.domain.full;
 }
 
@@ -86,5 +104,11 @@ pub extern "C" fn build_tree(count: usize, depth: u32, min_size: f64, max_vertic
 
 #[no_mangle]
 pub extern "C" fn build_domain(count: usize) {
-    with(|s| s.domain = Domain::build(&matrices(s, count)))
+    with(|s| {
+        s.domain = Domain::build(&matrices(s, count));
+        s.class = s.domain.class.as_ref().map_or(String::new(), |class| {
+            let details: Vec<String> = class.details.iter().map(|(label, value)| format!("\n{label}\t{value}")).collect();
+            class.name.to_string() + &details.concat()
+        });
+    })
 }

@@ -43,6 +43,13 @@ export interface DomainResult {
   // Proof that the group isn't discrete, if one was found: a pair of elements that
   // breaks Jørgensen's inequality, or a rotation of infinite order.
   proof: 'jorgensen' | 'rotation' | undefined
+  // Whether there is too much rounding error to say anything about the group.
+  imprecise: boolean
+  // What kind of group it is, if a domain was found: the rough type, and the labels and
+  // values of finer details.
+  type: { name: string; details: [string, string][] } | undefined
+  // What kind of group it looks like, if there is neither a domain nor a proof.
+  guess: 'finite' | 'singly' | 'doubly' | 'full' | 'part' | undefined
   // Whether the limit set is the whole sphere.
   full: boolean
 }

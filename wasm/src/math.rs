@@ -113,8 +113,17 @@ impl M {
         if !(d.norm_sq() >= 1e-20) || !d.norm_sq().is_finite() {
             return None;
         }
+        // If it is only off by rounding, dividing by it would add error.
+        if (d - c(1.0, 0.0)).norm_sq().sqrt() <= 8.0 * f64::EPSILON * self.size().powi(2) {
+            return Some(*self);
+        }
         let s = d.sqrt();
         Some(M(self.0.map(|z| z.div(s))))
+    }
+
+    /// The Frobenius norm.
+    pub fn size(&self) -> f64 {
+        self.0.iter().map(|z| z.norm_sq()).sum::<f64>().sqrt()
     }
 
     #[inline(always)]
@@ -174,7 +183,18 @@ impl M {
         [self.0[0] * s[0] + self.0[1] * s[1], self.0[2] * s[0] + self.0[3] * s[1]]
     }
 
-    /// Fixed points on the boundary: two if loxodromic, one if parabolic. An
+    /// Fixed points on the boundary, which are the same if this is parabolic.
+    pub fn fixed_points(&self) -> [Spinor; 2] {
+        let [a, b, c, d] = self.0;
+        let root = self.disc().sqrt();
+        [root, -root].map(|root| {
+            let mu = (self.trace() + root).scale(0.5);
+            let (p, q) = ([b, mu - a], [mu - d, c]);
+            if norm_sq(p) > norm_sq(q) { unit(p) } else { unit(q) }
+        })
+    }
+
+    /// The limit points among them: two if loxodromic, one if parabolic. An
     /// elliptic element also has two, but they need not be limit points, so
     /// none are returned.
     pub fn limit_points(&self) -> Vec<Spinor> {
@@ -187,17 +207,38 @@ impl M {
         if !parabolic && tr.im.abs() < 1e-9 && tr.re.abs() < 2.0 {
             return vec![];
         }
-        let root = disc.sqrt();
-        let [a, b, c, d] = self.0;
-        let point = |mu: C| {
-            let (p, q) = ([b, mu - a], [mu - d, c]);
-            if norm_sq(p) > norm_sq(q) { unit(p) } else { unit(q) }
-        };
-        if parabolic {
-            vec![point(tr.scale(0.5))]
-        } else {
-            vec![point((tr + root).scale(0.5)), point((tr - root).scale(0.5))]
-        }
+        let points = self.fixed_points();
+        points[..if parabolic { 1 } else { 2 }].to_vec()
+    }
+}
+
+/// A determinant 1 matrix, with a bound on the size of the error in it.
+#[derive(Clone, Copy, Debug)]
+pub struct Approx {
+    pub m: M,
+    pub err: f64,
+}
+
+impl Approx {
+    pub const ID: Approx = Approx { m: M::ID, err: 0.0 };
+
+    /// A matrix that is only wrong by rounding.
+    pub fn rounded(m: M) -> Approx {
+        Approx { m, err: 4.0 * f64::EPSILON * m.size() }
+    }
+
+    pub fn mul(&self, o: &Approx) -> Approx {
+        let (a, b) = (self.m.size(), o.m.size());
+        Approx { m: self.m.mul(&o.m), err: a * o.err + b * self.err + 4.0 * f64::EPSILON * a * b }
+    }
+
+    pub fn inv(&self) -> Approx {
+        Approx { m: self.m.inv(), err: self.err }
+    }
+
+    /// How far this moves the origin, as cosh.
+    pub fn cosh(&self) -> f64 {
+        self.m.orbit_point().0
     }
 }
 

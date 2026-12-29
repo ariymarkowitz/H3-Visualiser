@@ -13,7 +13,9 @@
 //! too. Once no product cuts D, its faces match up in pairs. By Poincaré's theorem D is then the true domain if
 //! the copies of D around each edge also fit together exactly.
 
+use crate::classify::{classify, Class};
 use crate::discrete::{find_proof, find_proof_in_words, Proof};
+use crate::guess::{guess, Guess};
 use crate::math::*;
 use crate::tree::symmetric_generators;
 use std::{collections::HashSet, f64::consts::PI};
@@ -31,20 +33,26 @@ const MAX_PRODUCTS: usize = 60_000;
 /// Geometrically finite groups take far fewer rounds than this.
 const MAX_ROUNDS: usize = 60;
 /// The most copies of D to look for around an edge.
-const MAX_CYCLE: usize = 400;
+pub(crate) const MAX_CYCLE: usize = 400;
+/// With more error than this in the shortened generators, the picture may be right but
+/// nothing is said about the group.
+const MAX_ERROR: f64 = 1e-6;
+/// With more than this, there isn't even a picture.
+const MAX_ROUGH_ERROR: f64 = 1e-3;
 /// Limits on what is sent to the shader.
 const MAX_STEPS: usize = 192;
 const MAX_POINTS: usize = 64;
 /// How many limit points to choose those from.
 const MAX_CANDIDATES: usize = 2000;
-/// If the group isn't discrete there is no true picture, so it is kept cheap.
+/// If the group isn't discrete there is no true picture, so it is kept cheap. (The
+/// same goes for when there is too much rounding error to tell.)
 const MAX_ROUGH_FACES: usize = 20;
 const MAX_ROUGH_STEPS: usize = 32;
 /// The most a sped-up step may move the origin (as cosh), to suit f32.
 const MAX_POWER_COSH: f64 = 1e5;
 
 /// Letters 0..4 are g₁, g₁⁻¹, g₂, g₂⁻¹, so x ^ 1 is the inverse of x.
-type Word = Vec<u8>;
+pub(crate) type Word = Vec<u8>;
 const MAX_WORD: usize = 2048;
 
 fn concat(a: &Word, b: &Word) -> Word {
@@ -64,20 +72,26 @@ fn inverse_word(a: &Word) -> Word {
 }
 
 #[derive(Clone, Debug)]
-struct Element {
+pub(crate) struct Element {
     id: u32,
-    m: M,
+    pub m: M,
+    /// A bound on the error in m.
+    pub err: f64,
     word: Word,
     cosh: f64,
     /// The half-space nearer to o is n·x <= off, in the Klein model.
-    n: V3,
-    off: f64,
+    pub n: V3,
+    pub off: f64,
 }
 
 impl Element {
-    fn new(id: u32, m: M, word: Word) -> Element {
+    fn new(id: u32, Approx { m, err }: Approx, word: Word) -> Element {
         let (n, off, cosh) = bisector(&m);
-        Element { id, m, word, cosh, n, off }
+        Element { id, m, err, word, cosh, n, off }
+    }
+
+    fn approx(&self) -> Approx {
+        Approx { m: self.m, err: self.err }
     }
 }
 
@@ -87,12 +101,12 @@ fn bisector(m: &M) -> (V3, f64, f64) {
     (scale(v, 1.0 / len), (t - 1.0) / len, t)
 }
 
-struct Face {
+pub(crate) struct Face {
     /// None for the faces of the box that D is cut from.
-    element: Option<Element>,
-    n: V3,
-    off: f64,
-    polygon: Vec<V3>,
+    pub element: Option<Element>,
+    pub n: V3,
+    pub off: f64,
+    pub polygon: Vec<V3>,
 }
 
 /// Distance from the origin to a segment.
@@ -105,7 +119,7 @@ fn segment_distance(a: V3, b: V3) -> f64 {
 }
 
 /// The part of a segment inside the ball, unless that is tiny.
-fn clip_to_ball(a: V3, b: V3) -> Option<(V3, V3)> {
+pub(crate) fn clip_to_ball(a: V3, b: V3) -> Option<(V3, V3)> {
     let ab = sub(b, a);
     let (qa, qb, qc) = (dot(ab, ab), dot(a, ab), dot(a, a) - 1.0);
     let disc = qb * qb - qa * qc;
@@ -117,7 +131,7 @@ fn clip_to_ball(a: V3, b: V3) -> Option<(V3, V3)> {
 }
 
 /// The action of m on a point of the Klein ball.
-fn act_klein(m: &M, x: V3) -> V3 {
+pub(crate) fn act_klein(m: &M, x: V3) -> V3 {
     // (t, v) corresponds to the Hermitian matrix [[t + z, x - iy], [x + iy, t - z]]
     // up to the sign convention of `orbit_point`, and m acts by h -> m h m*.
     let h = M([c(1.0 + x[2], 0.0), c(x[0], -x[1]), c(x[0], x[1]), c(1.0 - x[2], 0.0)]);
@@ -127,14 +141,14 @@ fn act_klein(m: &M, x: V3) -> V3 {
     [2.0 * q.re / t, -2.0 * q.im / t, (p.re - s.re) / t]
 }
 
-struct Polyhedron {
-    faces: Vec<Face>,
+pub(crate) struct Polyhedron {
+    pub faces: Vec<Face>,
 }
 
 enum Edges {
     Fit,
     /// An element that takes D to a copy overlapping it.
-    Overlap(M, Word),
+    Overlap(Approx, Word),
     Unknown,
 }
 
@@ -327,18 +341,18 @@ impl Polyhedron {
                 let x = lerp(start, end, 0.5);
                 // x is the point of the edge as seen from the copy m·D.
                 let mut x = x;
-                let mut m = M::ID;
+                let mut m = Approx::ID;
                 let mut word = vec![];
                 let mut cross = first;
                 let mut closed = false;
                 for _ in 0..MAX_CYCLE {
-                    m = m.mul(&cross.m);
+                    m = m.mul(&cross.approx());
                     word = concat(&word, &cross.word);
-                    if m.is_identity(1e-5) {
+                    if m.m.is_identity(1e-5) {
                         closed = true;
                         break;
                     }
-                    let (n, off, cosh) = bisector(&m);
+                    let (n, off, cosh) = bisector(&m.m);
                     if cosh < MIN_COSH || self.is_cut_by(n, off) {
                         return Edges::Overlap(m, word);
                     }
@@ -425,13 +439,18 @@ impl Polyhedron {
         out
     }
 
+    /// Whether none of the polyhedron is outside the closed ball.
+    fn is_inside_ball(&self) -> bool {
+        self.faces.iter().flat_map(|f| &f.polygon).all(|&p| dot(p, p).sqrt() < 1.0 + 1e-6)
+    }
+
     /// Points where the polyhedron's edges touch the sphere without crossing it.
     /// Any cusp on the boundary of D is one of these.
-    fn ideal_points(&self) -> Vec<V3> {
+    pub fn ideal_points(&self, eps: f64) -> Vec<V3> {
         let mut out: Vec<V3> = vec![];
         let mut add = |p: V3| {
             let r = dot(p, p).sqrt();
-            if (r - 1.0).abs() < 1e-7 {
+            if (r - 1.0).abs() < eps {
                 let p = scale(p, 1.0 / r);
                 if out.iter().all(|&q| dot(sub(p, q), sub(p, q)) > 1e-8) {
                     out.push(p);
@@ -494,8 +513,14 @@ pub struct Domain {
     /// Whether the limit set is the whole sphere.
     pub full: bool,
     pub cusp_count: usize,
+    /// Whether there is too much rounding error to say anything about the group.
+    pub imprecise: bool,
     /// Proof that the group isn't discrete, if one was found.
     pub proof: Option<Proof>,
+    /// What kind of group it is, if the domain is complete.
+    pub class: Option<Class>,
+    /// What kind of group it looks like, if neither a domain nor a proof was found.
+    pub guess: Option<Guess>,
     /// The outlines of the faces. If the domain isn't complete, they are those of a
     /// larger polyhedron cut out by the elements found, unless there is a proof that
     /// there is no domain.
@@ -535,18 +560,56 @@ struct Closure {
     /// The origin is fixed, or nearly, by a non-trivial element.
     bad_base: bool,
     /// The last such element found.
-    fixing: Option<M>,
+    fixing: Option<Approx>,
+}
+
+/// Shortens the generators, which should include inverses: x becomes sx or xs for
+/// another generator s if that is shorter. The search would find the same elements,
+/// but this way they are products of fewer long ones, so have less error.
+fn shorten(gens: &[(Approx, Word)]) -> Vec<(Approx, Word)> {
+    let inverse = |g: &(Approx, Word)| (g.0.inv(), inverse_word(&g.1));
+    let product = |a: &(Approx, Word), b: &(Approx, Word)| (a.0.mul(&b.0), concat(&a.1, &b.1));
+    let mut out: Vec<(Approx, Word)> = vec![];
+    for g in gens {
+        if !out.iter().any(|h| h.0.m.inv().same(&g.0.m, 1e-9)) {
+            out.push(g.clone());
+        }
+    }
+    for _ in 0..1000 {
+        // The biggest cut each time, as every step adds to the error.
+        let mut best: Option<(f64, usize, (Approx, Word))> = None;
+        for i in 0..out.len() {
+            for j in (0..out.len()).filter(|&j| j != i) {
+                for s in [out[j].clone(), inverse(&out[j])] {
+                    for x in [product(&s, &out[i]), product(&out[i], &s)] {
+                        let ratio = x.0.cosh() / out[i].0.cosh();
+                        if ratio < best.as_ref().map_or(1.0 - 1e-9, |b| b.0) {
+                            best = Some((ratio, i, x));
+                        }
+                    }
+                }
+            }
+        }
+        match best {
+            // With too much error to tell, it is kept, so that the error is noticed.
+            Some((_, i, x)) if x.0.err <= MAX_ERROR && x.0.m.is_identity(1e-7 + x.0.err) => drop(out.remove(i)),
+            Some((_, i, x)) => out[i] = x,
+            None => break,
+        }
+    }
+    // Each one is followed by its inverse.
+    out.iter().flat_map(|g| [g.clone(), inverse(g)]).collect()
 }
 
 /// Stops early if there are more than `max_active` faces.
-fn close_up(gens: &[(M, Word)], max_active: usize) -> Closure {
+fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
     let mut poly = Polyhedron::new();
     let mut next_id = 0;
-    let mut fixing: Option<M> = None;
-    let mut add = |poly: &mut Polyhedron, m: M, word: Word| {
-        let cosh = m.orbit_point().0;
+    let mut fixing: Option<Approx> = None;
+    let mut add = |poly: &mut Polyhedron, m: Approx, word: Word| {
+        let cosh = m.cosh();
         if cosh < MIN_COSH {
-            if !m.is_identity(1e-6) {
+            if !m.m.is_identity(1e-6 + m.err) {
                 fixing = Some(m);
             }
             return false;
@@ -578,18 +641,18 @@ fn close_up(gens: &[(M, Word)], max_active: usize) -> Closure {
         } else {
             poly.mismatches(&active)
         };
-        let mut products: Vec<(f64, M, usize, usize)> = vec![];
+        let mut products: Vec<(f64, Approx, usize, usize)> = vec![];
         for (i, j) in pairs {
             if tested.insert((active[i].id, active[j].id)) {
-                let m = active[i].m.mul(&active[j].m);
-                products.push((m.orbit_point().0, m, i, j));
+                let m = active[i].approx().mul(&active[j].approx());
+                products.push((m.cosh(), m, i, j));
             }
         }
         // Small displacements first: they cut the most, leaving less to do.
         products.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut changed = false;
         for (cosh, m, i, j) in products {
-            let (n, off, _) = bisector(&m);
+            let (n, off, _) = bisector(&m.m);
             if cosh < MIN_COSH || poly.is_cut_by(n, off) {
                 changed |= add(&mut poly, m, concat(&active[i].word, &active[j].word));
             }
@@ -618,20 +681,20 @@ fn close_up(gens: &[(M, Word)], max_active: usize) -> Closure {
             let mut g = *g;
             let mut word = word.clone();
             for _ in 0..10_000 {
-                let (t, _) = g.orbit_point();
+                let t = g.cosh();
                 let best = active
                     .iter()
-                    .map(|e| (e, e.m.inv().mul(&g)))
-                    .min_by(|a, b| a.1.orbit_point().0.total_cmp(&b.1.orbit_point().0));
+                    .map(|e| (e, e.approx().inv().mul(&g)))
+                    .min_by(|a, b| a.1.cosh().total_cmp(&b.1.cosh()));
                 match best {
-                    Some((e, h)) if h.orbit_point().0 < t * (1.0 - 1e-9) => {
+                    Some((e, h)) if h.cosh() < t * (1.0 - 1e-9) => {
                         word = concat(&inverse_word(&e.word), &word);
                         g = h;
                     }
                     _ => break,
                 }
             }
-            if !g.is_identity(1e-5) && add(&mut poly, g, word) {
+            if !g.m.is_identity(1e-5) && add(&mut poly, g, word) {
                 continue 'search;
             }
         }
@@ -646,34 +709,51 @@ fn close_up(gens: &[(M, Word)], max_active: usize) -> Closure {
     Closure { poly, active, complete, bad_base, fixing }
 }
 
-/// Finds the parabolics fixing an ideal point of the domain, by following it
-/// around the face pairings until it comes back.
-fn cusp_elements(p: V3, active: &[Element]) -> Vec<(M, Word)> {
-    let mut nodes: Vec<(V3, M, Word)> = vec![(p, M::ID, vec![])];
-    let mut found: Vec<(M, Word)> = vec![];
-    let mut i = 0;
-    while i < nodes.len() && nodes.len() < 64 {
-        let (q, path, word) = nodes[i].clone();
-        i += 1;
-        for e in active {
-            if (dot(e.n, q) - e.off).abs() > 1e-7 {
-                continue;
-            }
-            let next = e.m.inv().mul(&path);
-            let next_word = concat(&inverse_word(&e.word), &word);
-            let r = to_sphere(unit(next.apply(from_sphere(p))));
-            match nodes.iter().find(|n| dot(sub(n.0, r), sub(n.0, r)) < 1e-10) {
-                Some((_, other, other_word)) => {
-                    let m = other.inv().mul(&next);
-                    if !m.is_identity(1e-6) && m.disc().norm_sq() < 1e-10 && !found.iter().any(|f| f.0.same(&m, 1e-6)) {
-                        found.push((m, concat(&inverse_word(other_word), &next_word)));
-                    }
+/// The points of D equivalent to a point on its boundary.
+pub(crate) struct Cycle {
+    pub points: Vec<V3>,
+    /// Generators for the elements fixing the first point, by displacement.
+    pub loops: Vec<(M, Word)>,
+    /// Whether every point was found.
+    pub closed: bool,
+}
+
+impl Cycle {
+    /// Follows p through the face pairings until nothing new comes up.
+    pub fn new(p: V3, active: &[Element], max: usize) -> Cycle {
+        let mut nodes: Vec<(V3, M, Word)> = vec![(p, M::ID, vec![])];
+        let mut loops: Vec<(M, Word)> = vec![];
+        let mut i = 0;
+        while i < nodes.len() && nodes.len() < max {
+            let (q, path, word) = nodes[i].clone();
+            i += 1;
+            for e in active {
+                if (dot(e.n, q) - e.off).abs() > 1e-7 {
+                    continue;
                 }
-                None => nodes.push((r, next, next_word)),
+                let next = e.m.inv().mul(&path);
+                let next_word = concat(&inverse_word(&e.word), &word);
+                let r = act_klein(&next, p);
+                match nodes.iter().find(|n| dot(sub(n.0, r), sub(n.0, r)) < 1e-10) {
+                    Some((_, other, other_word)) => {
+                        let m = other.inv().mul(&next);
+                        if !m.is_identity(1e-6) && !loops.iter().any(|f| f.0.same(&m, 1e-6)) {
+                            loops.push((m, concat(&inverse_word(other_word), &next_word)));
+                        }
+                    }
+                    None => nodes.push((r, next, next_word)),
+                }
             }
         }
+        loops.sort_by(|a, b| a.0.orbit_point().0.total_cmp(&b.0.orbit_point().0));
+        Cycle { closed: i == nodes.len(), points: nodes.into_iter().map(|n| n.0).collect(), loops }
     }
-    found.sort_by(|a, b| a.0.orbit_point().0.total_cmp(&b.0.orbit_point().0));
+}
+
+/// Finds parabolics fixing an ideal point of the domain.
+fn cusp_elements(p: V3, active: &[Element]) -> Vec<(M, Word)> {
+    let mut found = Cycle::new(p, active, 64).loops;
+    found.retain(|(m, _)| m.disc().norm_sq() < 1e-10);
     // Enough for a pair of independent translations and their inverses.
     found.truncate(6);
     found
@@ -710,11 +790,24 @@ fn translation(n: V3, d: f64) -> M {
 
 impl Domain {
     pub fn build(input: &[M]) -> Domain {
-        let gens: Vec<(M, Word)> = symmetric_generators(input).iter().map(|g| (g.m, vec![g.label as u8])).collect();
+        let given: Vec<_> = symmetric_generators(input).iter().map(|g| (Approx::rounded(g.m), vec![g.label as u8])).collect();
+        let gens = shorten(&given);
+        // If the entries are huge, the determinant is only rounding error, and the
+        // generator may have been left out as singular.
+        let has_det = |m: &M| {
+            let det = m.det().norm_sq().sqrt();
+            det.is_finite() && 8.0 * f64::EPSILON * m.size().powi(2) <= 1e-3 * det.max(1e-10)
+        };
+        // Written so that NaN counts as too much error.
+        let within = |max: f64| gens.iter().all(|g| g.0.err <= max) && input.iter().all(has_det);
+        if !within(MAX_ROUGH_ERROR) {
+            return Domain { imprecise: true, base: pack(&M::ID), ..Domain::default() };
+        }
+        let imprecise = !within(MAX_ERROR);
         // If there is a proof already, there is no domain to look for.
-        let plain: Vec<M> = gens.iter().map(|g| g.0).collect();
-        let proof = find_proof_in_words(&plain);
-        let max_active = if proof.is_some() { MAX_ROUGH_FACES } else { MAX_ACTIVE };
+        let plain: Vec<Approx> = gens.iter().map(|g| g.0).collect();
+        let proof = if imprecise { None } else { find_proof_in_words(&plain) };
+        let max_active = if imprecise || proof.is_some() { MAX_ROUGH_FACES } else { MAX_ACTIVE };
         // The origin first, as it is usually the most symmetric choice. It can't be
         // used if an element fixes it, and then other points are tried.
         const BASES: [(V3, f64); 5] = [
@@ -724,10 +817,10 @@ impl Domain {
             ([0.6, -0.64, -0.48], 0.27),
             ([-0.36, -0.48, 0.8], 0.63),
         ];
-        let mut first: Option<(Closure, M)> = None;
+        let mut first: Option<(Closure, Approx)> = None;
         for (n, d) in BASES {
-            let base = translation(n, d);
-            let moved: Vec<_> = gens.iter().map(|(m, w)| (base.inv().mul(m).mul(&base), w.clone())).collect();
+            let base = Approx::rounded(translation(n, d));
+            let moved: Vec<_> = gens.iter().map(|(g, w)| (base.inv().mul(g).mul(&base), w.clone())).collect();
             let closure = close_up(&moved, max_active);
             let done = closure.complete || !closure.bad_base;
             if done || first.is_none() {
@@ -737,15 +830,29 @@ impl Domain {
                 break;
             }
         }
-        let (closure, base) = first.unwrap();
-        let mut known: Vec<M> = closure.active.iter().map(|e| base.mul(&e.m).mul(&base.inv())).collect();
-        known.extend(&closure.fixing.map(|m| base.mul(&m).mul(&base.inv())));
+        let (mut closure, base) = first.unwrap();
+        if imprecise {
+            closure.complete = false;
+            return Domain { imprecise, ..Domain::from_closure(closure, base.m, true) };
+        }
+        let known: Vec<Approx> =
+            closure.active.iter().map(Element::approx).chain(closure.fixing).map(|g| base.mul(&g).mul(&base.inv())).collect();
         let proof = if closure.complete { None } else { proof.or_else(|| find_proof(&plain, &known)) };
-        Domain { proof, ..Domain::from_closure(closure, base, proof.is_some()) }
+        let undecided = !closure.complete && !closure.bad_base && proof.is_none();
+        // One of each pair of inverses.
+        let pair: Vec<Approx> = plain.iter().step_by(2).copied().collect();
+        let class = closure.complete.then(|| classify(&closure.poly, &closure.active, &pair, closure.poly.is_inside_ball()));
+        let guess = if undecided {
+            let faces: Vec<(f64, V3)> = closure.active.iter().map(|e| e.m.orbit_point()).collect();
+            guess(&pair, &faces)
+        } else {
+            None
+        };
+        Domain { proof, class, guess, ..Domain::from_closure(closure, base.m, proof.is_some()) }
     }
 
-    fn from_closure(Closure { poly, mut active, complete, bad_base, .. }: Closure, base: M, indiscrete: bool) -> Domain {
-        if indiscrete {
+    fn from_closure(Closure { poly, mut active, complete, bad_base, .. }: Closure, base: M, rough: bool) -> Domain {
+        if rough {
             active.truncate(MAX_ROUGH_FACES);
         }
         let mut steps: Vec<Step> = active.iter().map(|e| Step::new(&e.m, &e.word)).collect();
@@ -755,7 +862,7 @@ impl Domain {
         // those are always kept.
         let mut points: Vec<Spinor> = vec![];
         let mut shortcuts: Vec<(M, Word)> = vec![];
-        for p in poly.ideal_points() {
+        for p in poly.ideal_points(1e-7) {
             let elements = cusp_elements(p, &active);
             if !elements.is_empty() {
                 points.push(from_sphere(p));
@@ -791,7 +898,7 @@ impl Domain {
                 shortcuts.push((e.m, e.word.clone()));
             }
         }
-        let max_steps = if indiscrete { MAX_ROUGH_STEPS } else { MAX_STEPS };
+        let max_steps = if rough { MAX_ROUGH_STEPS } else { MAX_STEPS };
         let mut seen: Vec<M> = active.iter().map(|e| e.m).collect();
         'shortcuts: for (m, word) in shortcuts {
             for (mut m, mut word) in [(m.inv(), inverse_word(&word)), (m, word)] {
@@ -812,7 +919,6 @@ impl Domain {
             }
         }
 
-        let reach = poly.faces.iter().flat_map(|f| &f.polygon).map(|&p| dot(p, p)).fold(0.0, f64::max);
         Domain {
             steps,
             face_count,
@@ -822,10 +928,13 @@ impl Domain {
                 .collect(),
             base: pack(&base),
             complete,
-            full: complete && face_count > 0 && reach.sqrt() < 1.0 + 1e-6,
+            full: complete && poly.is_inside_ball(),
             cusp_count,
-            outline: if !indiscrete && !bad_base { poly.outline() } else { vec![] },
+            outline: if !rough && !bad_base { poly.outline() } else { vec![] },
             proof: None,
+            imprecise: false,
+            class: None,
+            guess: None,
         }
     }
 }

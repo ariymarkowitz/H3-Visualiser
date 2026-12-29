@@ -1,6 +1,6 @@
 //! Checks on the app's example groups, whose limit sets are known.
 
-use h3_core::{discrete::{find_proof_in_words, Proof}, domain::*, math::*, tree::Tree};
+use h3_core::{discrete::{find_proof_in_words, Proof}, domain::*, guess::{degenerate_ends, Guess}, math::*, tree::Tree};
 use std::{f64::consts::PI, time::Instant};
 
 fn m(e: [(f64, f64); 4]) -> M {
@@ -186,7 +186,7 @@ fn random(seed: &mut u64) -> f64 {
 
 #[test]
 fn proofs_of_indiscreteness_are_sound() {
-    let with_inverses = |g: &[M; 2]| g.iter().map(|g| g.normalized().unwrap()).flat_map(|g| [g, g.inv()]).collect::<Vec<M>>();
+    let with_inverses = |g: &[M; 2]| g.iter().map(|g| g.normalized().unwrap()).flat_map(|g| [g, g.inv()]).map(Approx::rounded).collect::<Vec<Approx>>();
     // Includes groups where the inequality is an equality.
     let discrete = [
         ("schottky", schottky()), ("sanov", sanov()), ("torus", torus()), ("gasket", gasket()), ("figure eight", figure_eight()),
@@ -219,6 +219,225 @@ fn proofs_of_indiscreteness_are_sound() {
         if d.complete { domains += 1 } else if d.proof.is_some() { proofs += 1 } else { neither += 1 }
     }
     println!("random groups: {domains} with a domain, {proofs} proved indiscrete, {neither} undecided; slowest {:.0} ms", 1e3 * worst);
+}
+
+/// Applies random Nielsen moves, which change the generators but not the group.
+fn scramble(g: &[M; 2], moves: usize, seed: &mut u64) -> [M; 2] {
+    let mut g = g.map(|m| m.normalized().unwrap());
+    for _ in 0..moves {
+        let i = (random(seed) < 0.0) as usize;
+        let s = if random(seed) < 0.0 { g[1 - i].inv() } else { g[1 - i] };
+        g[i] = if random(seed) < 0.0 { g[i].mul(&s) } else { s.mul(&g[i]) };
+    }
+    g
+}
+
+/// The percentage of the sphere inside every face.
+fn left_over(d: &Domain) -> f64 {
+    let inside = |u: &V3| d.steps[..d.face_count].iter().all(|f| f.row[0] as f64 + (0..3).map(|i| f.row[i + 1] as f64 * u[i]).sum::<f64>() >= 1.0);
+    sphere(10_000).filter(inside).count() as f64 / 100.0
+}
+
+/// Long generators lose precision when they cancel. That must never be taken for
+/// proof that the group isn't discrete, and mustn't matter unless they are long.
+#[test]
+fn scrambled_generators() {
+    let mut seed = 88172645463325252;
+    let groups = [
+        ("schottky", schottky()), ("gasket", gasket()), ("figure eight", figure_eight()), ("modular", modular()), ("order 7", rotations(3. / 7.)),
+        ("quasifuchsian", grandma(c(1.87, 0.1), c(1.87, -0.1))), ("fibre", fibre()), ("golden", golden()),
+    ];
+    for (name, g) in groups {
+        let plain = Domain::build(&g);
+        // By the size of the largest entries: up to about 10, 100, 1000, or more.
+        let (mut count, mut same, mut imprecise, mut class) = ([0; 4], [0; 4], [0; 4], [0; 4]);
+        for k in 0..150 {
+            let h = scramble(&g, 1 + k % 15, &mut seed);
+            let size = h.iter().map(|m| m.orbit_point().0).fold(0.0, f64::max);
+            let bin = [1e2, 1e4, 1e6].iter().filter(|&&s| size >= s).count();
+            let d = Domain::build(&h);
+            assert_eq!(d.proof, None, "{name} {h:?}");
+            count[bin] += 1;
+            if let (Some(a), Some(b)) = (&d.class, &plain.class) {
+                // It may say less, but nothing different.
+                class[bin] += (a == b) as usize;
+                assert!(a.name == b.name || a.name == "Geometrically finite" || (a.name == "Fuchsian" && b.name == "Schottky"), "{name} {a:?}");
+                for (label, value) in &a.details {
+                    let same = b.details.iter().find(|d| d.0 == *label).map_or(false, |d| d.1 == *value);
+                    assert!(same, "{name} {a:?}");
+                }
+            }
+            assert!(plain.complete || !d.complete, "{name} {h:?}");
+            imprecise[bin] += d.imprecise as usize;
+            same[bin] += (!d.imprecise && d.complete == plain.complete && (left_over(&d) - left_over(&plain)).abs() < 0.5) as usize;
+        }
+        println!("{name:13} scrambled, by size: {count:?} groups, {same:?} with the same result, {imprecise:?} too imprecise, {class:?} with the same class");
+        assert!(same[0] == count[0], "{name}");
+        assert!(same[1] as f64 >= 0.8 * count[1] as f64, "{name}");
+    }
+    // Scrambling must not hide a proof either.
+    let g = [m([r(1.), (0.3, 0.2), r(0.), r(1.)]), m([r(1.), r(0.), (0.7, 0.4), r(1.)])];
+    assert!((0..20).all(|_| Domain::build(&scramble(&g, 6, &mut seed)).proof.is_some()));
+}
+
+#[test]
+fn classes() {
+    let h = 3f64.sqrt() / 2.0;
+    let (t, s) = (m([r(1.), r(1.), r(0.), r(1.)]), m([r(0.), r(-1.), r(1.), r(0.)]));
+    let turn = |n: f64| m([((PI / n).cos(), (PI / n).sin()), r(0.), r(0.), ((PI / n).cos(), -(PI / n).sin())]);
+    let to = |z: (f64, f64)| m([r(1.), z, r(0.), r(1.)]);
+    let about = |z: (f64, f64), g: M| to(z).mul(&g).mul(&to(z).inv());
+    let grow = |k: f64| m([r(k), r(0.), r(0.), r(1. / k)]);
+    // Rotations of orders p and q with a product of order r.
+    let triangle = |p: f64, q: f64, o: f64| {
+        let ([a, b], tr) = ([p, q].map(|n| (PI / n).sin_cos()), 2.0 * (PI / o).cos());
+        // The second is the first kind of matrix, moved up by a factor k².
+        let k = ((tr + 2.0 * a.1 * b.1) / (a.0 * b.0)).max(0.0);
+        let k = (k + (k * k - 4.0).max(0.0).sqrt()) / 2.0;
+        [m([r(a.1), r(a.0), r(-a.0), r(a.1)]), m([r(b.1), r(b.0 * k), r(-b.0 / k), r(b.1)])]
+    };
+    // The icosahedral group, from generators of orders 5 and 3.
+    let icosahedral = {
+        let x = PI / 5.0;
+        let y = 1.0 / (2.0 * x.tan());
+        let z = (0.75 - y * y).sqrt();
+        [turn(5.0), m([(0.5, y), r(z), r(-z), (0.5, -y)])]
+    };
+    let mv = m([r(1.2), (0.3, 0.1), (0.1, -0.2), (0.9, 0.2)]).normalized().unwrap();
+    let moved = |g: &[M]| -> Vec<M> { g.iter().map(|g| mv.mul(&g.normalized().unwrap()).mul(&mv.inv())).collect() };
+    // Dehn filling on the figure eight knot with a cone angle of 2π/n: the generators
+    // become rotations, still with wa = bw for w = a⁻¹bab⁻¹.
+    let filled = |n: usize| {
+        let pair = |x: f64, u: C| {
+            let (p, q) = (c(x.cos(), x.sin()), c(x.cos(), -x.sin()));
+            (M([p, c(1., 0.), c(0., 0.), q]), M([p, c(0., 0.), u, q]))
+        };
+        let wrong = |x: f64, u: C| {
+            let (a, b) = pair(x, u);
+            let w = a.inv().mul(&b).mul(&a).mul(&b.inv());
+            w.mul(&a).0[1] - b.mul(&w).0[1]
+        };
+        let mut u = c(0.5, -h);
+        for k in 1..=200 {
+            let x = PI / n as f64 * k as f64 / 200.0;
+            for _ in 0..20 {
+                let d = c(1e-6, 0.);
+                let slope = (wrong(x, u + d) - wrong(x, u - d)).scale(0.5e6);
+                u = u - wrong(x, u).div(slope);
+            }
+        }
+        let (a, b) = pair(PI / n as f64, u);
+        vec![a, b]
+    };
+    let cases: Vec<(&str, Vec<M>, &str)> = vec![
+        ("identity", vec![M::ID, M::ID], "Finite; Group: trivial"),
+        ("order 5", rotations(2. / 5.).to_vec(), "Finite; Group: cyclic, order 5"),
+        ("orders 2, 3", vec![turn(2.), turn(3.)], "Finite; Group: cyclic, order 6"),
+        ("four", vec![turn(2.), s], "Finite; Group: Klein four-group"),
+        ("dihedral 7", vec![turn(7.), s], "Finite; Group: dihedral, order 14"),
+        ("dihedral 90", vec![turn(90.), s], "Finite; Group: dihedral, order 180"),
+        ("tetrahedral", vec![turn(2.), m([(0.5, 0.5), (0.5, 0.5), (-0.5, 0.5), (0.5, -0.5)])], "Finite; Group: tetrahedral, order 12"),
+        ("octahedral", vec![turn(4.), m([(0.5, 0.5), (0.5, 0.5), (-0.5, 0.5), (0.5, -0.5)])], "Finite; Group: octahedral, order 24"),
+        ("icosahedral", icosahedral.to_vec(), "Finite; Group: icosahedral, order 60"),
+        ("Z", vec![t], "Elementary; Group: ℤ, parabolic"),
+        ("Z2", parabolic().to_vec(), "Elementary; Group: ℤ², parabolic"),
+        ("D parabolic", vec![turn(2.), about(r(1.), turn(2.))], "Elementary; Group: infinite dihedral, parabolic"),
+        ("2222", vec![turn(2.), t, to((0.3, 1.1))], "Elementary; Group: Euclidean (2, 2, 2, 2)"),
+        ("333", vec![turn(3.), about(r(1.), turn(3.))], "Elementary; Group: Euclidean triangle group (3, 3, 3)"),
+        ("244", vec![turn(4.), about(r(1.), turn(2.))], "Elementary; Group: Euclidean triangle group (2, 4, 4)"),
+        ("236", vec![turn(3.), about(r(1.), turn(2.))], "Elementary; Group: Euclidean triangle group (2, 3, 6)"),
+        ("Z loxodromic", vec![grow(1.5)], "Elementary; Group: ℤ, loxodromic"),
+        ("Z x Z/3", vec![grow(1.5), turn(3.)], "Elementary; Group: ℤ × ℤ/3, loxodromic"),
+        ("Z x Z/3 twisted", vec![grow(1.5), grow(1.5).mul(&turn(3.))], "Elementary; Group: ℤ × ℤ/3, loxodromic"),
+        ("D loxodromic", vec![grow(1.5), s], "Elementary; Group: infinite dihedral, loxodromic"),
+        ("line", vec![grow(1.5).mul(&turn(3.)), s, turn(3.)], "Elementary; Group: preserves a line, with rotations of order 3 about it"),
+        ("schottky", schottky().to_vec(), "Schottky; Group: free of rank 2; Limit set: Cantor set; Volume: infinite; Cusps: none; Torsion: none"),
+        ("schottky, real", vec![m([r(2.), r(3.), r(1.), r(2.)]), m([r(5.), r(24.), r(1.), r(5.)])], "Schottky; Group: free of rank 2; Limit set: Cantor set in a circle; Also: Fuchsian; Volume: infinite; Cusps: none; Torsion: none"),
+        ("sanov", sanov().to_vec(), "Fuchsian; Group: free of rank 2; Surface: sphere, triangle group (∞, ∞, ∞); Limit set: circle; Volume: infinite; Cusps: 3; Torsion: none"),
+        ("torus", torus().to_vec(), "Fuchsian; Group: free of rank 2; Surface: punctured torus; Limit set: circle; Volume: infinite; Cusps: 1; Torsion: none"),
+        ("two cusps", vec![m([r(1.), r(3.), r(0.), r(1.)]), m([r(1.), r(0.), r(3.), r(1.)])], "Fuchsian; Group: free of rank 2; Limit set: Cantor set in a circle; Volume: infinite; Cusps: 2; Torsion: none"),
+        ("modular", modular().to_vec(), "Fuchsian; Surface: sphere, triangle group (2, 3, ∞); Limit set: circle; Volume: infinite; Cusps: 1; Torsion: order 2, 3"),
+        ("237", triangle(2., 3., 7.).to_vec(), "Fuchsian; Surface: sphere, triangle group (2, 3, 7); Limit set: circle; Volume: infinite; Cusps: none; Torsion: order 2, 3, 7"),
+        ("345", triangle(3., 4., 5.).to_vec(), "Fuchsian; Surface: sphere, triangle group (3, 4, 5); Limit set: circle; Volume: infinite; Cusps: none; Torsion: order 3, 4, 5"),
+        ("swapped", vec![t, s, m([(0., 1.), r(0.), r(0.), (0., -1.)])], "Extended Fuchsian; Limit set: circle; Volume: infinite; Cusps: 1; Torsion: order 2, 3"),
+        ("quasifuchsian", grandma(c(1.87, 0.1), c(1.87, -0.1)).to_vec(), "Quasifuchsian; Group: free of rank 2; Surface: punctured torus; Limit set: Jordan curve; Volume: infinite; Cusps: 1; Torsion: none"),
+        ("cusped", grandma(c(2., 0.), c(2.2, 0.3)).to_vec(), "Geometrically finite; Group: free of rank 2; Surface: punctured torus; Accidental parabolics: 1; Volume: infinite; Cusps: 2; Torsion: none"),
+        ("gasket", gasket().to_vec(), "Geometrically finite; Group: free of rank 2; Surface: punctured torus; Accidental parabolics: 2; Volume: infinite; Cusps: 3; Torsion: none"),
+        ("figure eight", figure_eight().to_vec(), "Finite volume; Limit set: whole sphere; Volume: 2.029883; Cusps: 1; Torsion: none"),
+        ("whitehead", vec![to(r(2.)), to((0., 1.)), m([r(1.), r(0.), (-1., -1.), r(1.)])], "Finite volume; Limit set: whole sphere; Volume: 3.663862; Cusps: 2; Torsion: none"),
+        ("picard", vec![t, s, to((0., 1.)), m([(0., 1.), r(0.), r(0.), (0., -1.)])], "Finite volume; Limit set: whole sphere; Volume: 0.305322; Cusps: 1; Torsion: order 2, 3"),
+        ("eisenstein", vec![t, s, m([(0.5, h), r(0.), r(0.), (0.5, -h)])], "Finite volume; Limit set: whole sphere; Volume: 0.169157; Cusps: 1; Torsion: order 2, 3"),
+        ("filled 4", filled(4), "Finite volume; Limit set: whole sphere; Volume: 0.507471; Cusps: none (compact); Torsion: order 4"),
+        ("filled 5", filled(5), "Finite volume; Limit set: whole sphere; Volume: 0.937207; Cusps: none (compact); Torsion: order 5"),
+    ];
+    let mut wrong = 0;
+    for (name, g, want) in &cases {
+        // Changing coordinates mustn't matter.
+        for (g, moved) in [(g.clone(), ""), (moved(g), ", moved")] {
+            let d = Domain::build(&g);
+            let got = d.class.map_or("no domain".into(), |c| c.details.iter().fold(c.name.to_string(), |s, (label, value)| format!("{s}; {label}: {value}")));
+            if got != *want {
+                println!("class of {name}{moved}\n  got  {got}\n  want {want}");
+                wrong += 1;
+            }
+        }
+    }
+    println!("classes: {} groups, {wrong} wrong", 2 * cases.len());
+    assert_eq!(wrong, 0);
+}
+
+#[test]
+fn guesses() {
+    let mut seed = 88172645463325252;
+    // With each, the guess that is right but says less.
+    let groups = [
+        ("fibre", fibre(), Guess::DoublyDegenerate, Guess::FullLimitSet),
+        ("golden", golden(), Guess::SinglyDegenerate, Guess::PartLimitSet),
+    ];
+    for (name, g, want, vague) in groups {
+        assert_eq!(Domain::build(&g).guess, Some(want), "{name}");
+        // By the size of the largest entries: up to about 10, 100, or 1000.
+        let (mut count, mut right, mut less, mut wrong) = ([0; 3], [0; 3], [0; 3], vec![]);
+        for k in 0..200 {
+            let h = scramble(&g, 1 + k % 9, &mut seed);
+            let size = h.iter().map(|m| m.orbit_point().0).fold(0.0, f64::max);
+            let bin = [1e2, 1e4].iter().filter(|&&s| size >= s).count();
+            let d = Domain::build(&h);
+            count[bin] += 1;
+            right[bin] += (d.guess == Some(want)) as usize;
+            less[bin] += (d.guess == Some(vague)) as usize;
+            wrong.extend(d.guess.filter(|&g| g != want && g != vague));
+        }
+        println!("{name} guess, by size: {count:?} groups, {right:?} right, {less:?} right but vague, wrong: {wrong:?}");
+        assert!(right[0] == count[0] && wrong.is_empty(), "{name}");
+    }
+}
+
+/// Punctured torus groups with small random traces. When the domain is found, they are
+/// geometrically finite, so no ends should look degenerate.
+#[test]
+fn finite_groups_do_not_look_degenerate() {
+    let check = |mut seed: u64| {
+        // With a domain, those of them that look degenerate, and proved not discrete.
+        let mut counts = [0; 3];
+        for _ in 0..250 {
+            let mut trace = || c(1.9 + 0.4 * random(&mut seed), 0.6 * random(&mut seed));
+            let g = grandma(trace(), trace());
+            let d = Domain::build(&g);
+            let [a, b] = g.map(|m| Approx::rounded(m.normalized().unwrap()));
+            counts[0] += d.complete as usize;
+            counts[1] += (d.complete && degenerate_ends(&a, &b) != Some(0)) as usize;
+            counts[2] += d.proof.is_some() as usize;
+        }
+        counts
+    };
+    let results: Vec<[usize; 3]> = std::thread::scope(|s| {
+        let threads: Vec<_> = (1..=6).map(|k| s.spawn(move || check(k * 88172645463325252))).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let [found, wrong, proved] = [0, 1, 2].map(|i| results.iter().map(|r| r[i]).sum::<usize>());
+    println!("1500 torus groups: {found} with a domain, {wrong} of them look degenerate; {proved} proved indiscrete");
+    assert!(found > 500 && wrong == 0);
 }
 
 #[test]

@@ -8,7 +8,7 @@ type Core = { memory: WebAssembly.Memory } & {
 } & Record<
   | 'input_ptr'
   | 'vertices_ptr' | 'vertex_count' | 'edges_ptr' | 'edge_count' | 'generators_ptr' | 'generator_count' | 'tree_truncated'
-  | 'steps_ptr' | 'step_count' | 'face_count' | 'points_ptr' | 'point_count' | 'outline_ptr' | 'outline_count' | 'base_ptr' | 'domain_complete' | 'limit_set_full' | 'indiscrete_proof',
+  | 'steps_ptr' | 'step_count' | 'face_count' | 'points_ptr' | 'point_count' | 'outline_ptr' | 'outline_count' | 'base_ptr' | 'domain_complete' | 'limit_set_full' | 'indiscrete_proof' | 'domain_imprecise' | 'class_ptr' | 'class_len' | 'group_guess',
   () => number
 >
 
@@ -43,6 +43,7 @@ function run(core: Core, request: Request): TreeResult | DomainResult {
   }
 
   core.build_domain(count)
+  const [name, ...details] = new TextDecoder().decode(read(core.class_ptr(), core.class_len())).split('\n')
   return {
     kind: 'domain',
     time: performance.now() - start,
@@ -53,6 +54,9 @@ function run(core: Core, request: Request): TreeResult | DomainResult {
     faceCount: core.face_count(),
     complete: !!core.domain_complete(),
     proof: ([undefined, 'jorgensen', 'rotation'] as const)[core.indiscrete_proof()],
+    imprecise: !!core.domain_imprecise(),
+    type: name ? { name, details: details.map(d => d.split('\t') as [string, string]) } : undefined,
+    guess: ([undefined, 'finite', 'singly', 'doubly', 'full', 'part'] as const)[core.group_guess()],
     full: !!core.limit_set_full(),
   }
 }

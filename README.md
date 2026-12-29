@@ -34,9 +34,25 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
 - The animation buttons will animate the transformation of the graph by either of the given matrices.
 
-- The text in the corner of the picture says whether a Dirichlet domain was found for the group. If one was, the group is discrete (up to rounding error) and the limit set is accurate. If not, there are two other cases:
+- The text in the corner of the picture says whether a Dirichlet domain was found for the group. If one was, the group is discrete (up to rounding error), the limit set is accurate, and the type of the group is given:
+    - 'Finite'.
+    - 'Elementary': infinite, but preserving a point or a pair of points of the sphere.
+    - 'Finite volume': the quotient of H3 by the group has finite volume, and the limit set is the whole sphere.
+    - 'Schottky': free, with every element loxodromic. The limit set is a Cantor set.
+    - 'Fuchsian': preserves a circle on the sphere, and each side of it. ('Extended Fuchsian' groups swap the sides.)
+    - 'Quasifuchsian': a punctured torus group whose limit set is a closed curve that isn't a circle. (Other quasifuchsian groups aren't recognised.)
+    - 'Geometrically finite': any other group with a finite-sided domain.
+
+    'Details' shows more, such as the name of a finite or elementary group, the number of cusps, the orders of rotations, and the volume of the quotient. All of this is worked out numerically, so a group extremely close to one of another type can be taken for it.
+
+  If no domain was found, there are three other cases:
     - The group is shown not to be discrete. Either two of its elements break Jørgensen's inequality, |tr²A - 4| + |tr[A, B] - 2| ≥ 1, which holds in every discrete group that isn't elementary, or it has a rotation of infinite order. (This is up to rounding error, and rotations of order over 1000 are taken to have infinite order.) The limit set is then only a rough picture.
     - Neither was shown. The group may be geometrically infinite, so that its domain has infinitely many faces, or it may not be discrete. The faces found so far give a polyhedron containing the domain, which is shown in place of it (near the origin the two are usually the same), and a limit set which can have gaps that shouldn't be there.
+
+      If the group looks like one of a known kind, the text says so. This is a guess: a group that is close enough to one of another kind looks the same.
+        - If tr[A, B] = -2, as for a punctured torus group, the guess comes from the traces of the simple closed curves on the torus. Each path of curves whose traces stay small leads to a degenerate end of the group, which can have none ('geometrically finite'), one ('singly degenerate') or two ('doubly degenerate').
+        - For other groups, it comes from how much of the sphere is still inside the polyhedron as faces are added. If that shrinks to nothing, the limit set looks like the whole sphere.
+    - The entries of the matrices are so large that rounding error hides the answer. Shorter generators of the same group may work.
 
 - The 'Dirichlet domain' checkbox shows the domain, or the approximate one. It is the set of points at least as close to a base point as to the rest of the base point's orbit, so the group's copies of it fill H3. The base point is the origin, unless some element of the group fixes the origin or nearly does; then another is used. If the limit set is the whole sphere, its visibility must be 'Partial' or 'None' for the domain to be seen.
 

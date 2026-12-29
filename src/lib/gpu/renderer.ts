@@ -36,6 +36,12 @@ export interface Status {
   discrete: boolean
   // Why it isn't discrete, if that was shown.
   proof: DomainResult['proof']
+  // Whether there is too much rounding error to tell anything.
+  imprecise: boolean
+  // What kind of group it is, if it is discrete.
+  type: DomainResult['type']
+  // What kind of group it looks like, if that can't be shown.
+  guess: DomainResult['guess']
   // Whether there are faces to show, even if only of an approximate domain.
   outlined: boolean
   fullSphere: boolean
@@ -437,6 +443,9 @@ export class Renderer {
       faces: this.#domain.faceCount,
       discrete: this.#domain.complete,
       proof: this.#domain.proof,
+      imprecise: this.#domain.imprecise,
+      type: this.#domain.type,
+      guess: this.#domain.guess,
       outlined: this.#domain.outline.byteLength > 0,
       fullSphere: this.#domain.full,
     })
