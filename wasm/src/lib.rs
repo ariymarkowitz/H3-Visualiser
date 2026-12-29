@@ -6,10 +6,12 @@
 //! build function, then read its results through the pointer functions. Results
 //! are valid until the next build.
 
+pub mod discrete;
 pub mod domain;
 pub mod math;
 pub mod tree;
 
+use discrete::Proof;
 use domain::Domain;
 use math::M;
 use std::cell::RefCell;
@@ -64,6 +66,12 @@ getters! {
     outline_count: usize = |s| s.domain.outline.len();
     base_ptr: *const f32 = |s| s.domain.base.as_ptr();
     domain_complete: bool = |s| s.domain.complete;
+    // 0 if there is none.
+    indiscrete_proof: u32 = |s| match s.domain.proof {
+        None => 0,
+        Some(Proof::Jorgensen) => 1,
+        Some(Proof::Rotation) => 2,
+    };
     limit_set_full: bool = |s| s.domain.full;
 }
 

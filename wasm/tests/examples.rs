@@ -1,6 +1,6 @@
 //! Checks on the app's example groups, whose limit sets are known.
 
-use h3_core::{domain::*, math::*, tree::Tree};
+use h3_core::{discrete::{find_proof_in_words, Proof}, domain::*, math::*, tree::Tree};
 use std::{f64::consts::PI, time::Instant};
 
 fn m(e: [(f64, f64); 4]) -> M {
@@ -163,6 +163,78 @@ fn domains_close_up() {
             assert_eq!(d.complete, complete, "{name}");
             assert_eq!(d.full, full, "{name}");
         }
+    }
+}
+
+/// Discrete but geometrically infinite, so with no finite-sided domain: the fibre of
+/// the figure-eight knot complement, and a point on the boundary of Maskit's slice.
+fn fibre() -> [M; 2] {
+    let h = 3f64.sqrt() / 2.0;
+    [m([(0.5, h), r(1.), (-0.5, h), r(1.)]), m([r(1.), r(1.), (-0.5, h), (0.5, h)])]
+}
+fn golden() -> [M; 2] {
+    [m([(1.6168866453, -0.7056734968), (0., -1.), (0., -1.), r(0.)]), m([r(1.), r(2.), r(0.), r(1.)])]
+}
+
+/// A repeatable source of numbers from -1 to 1.
+fn random(seed: &mut u64) -> f64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    (*seed >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+}
+
+#[test]
+fn proofs_of_indiscreteness_are_sound() {
+    let with_inverses = |g: &[M; 2]| g.iter().map(|g| g.normalized().unwrap()).flat_map(|g| [g, g.inv()]).collect::<Vec<M>>();
+    // Includes groups where the inequality is an equality.
+    let discrete = [
+        ("schottky", schottky()), ("sanov", sanov()), ("torus", torus()), ("gasket", gasket()), ("figure eight", figure_eight()),
+        ("parabolic", parabolic()), ("modular", modular()), ("torsion + cusp", torsion_and_cusp()), ("order 5", rotations(0.4)),
+        ("order 7", rotations(3. / 7.)), ("quasifuchsian", grandma(c(1.87, 0.1), c(1.87, -0.1))), ("fibre", fibre()), ("golden", golden()),
+    ];
+    let mut seed = 88172645463325252;
+    for (name, g) in discrete {
+        assert_eq!(find_proof_in_words(&with_inverses(&g)), None, "{name}");
+        // Changing coordinates changes the rounding errors.
+        for _ in 0..5 {
+            let t = M([0; 4].map(|_| c(random(&mut seed), random(&mut seed)))).normalized().unwrap();
+            let h = g.map(|m| t.mul(&m.normalized().unwrap()).mul(&t.inv()));
+            assert_eq!(find_proof_in_words(&with_inverses(&h)), None, "{name}, moved");
+        }
+    }
+    assert_eq!(Domain::build(&rotations(1.0 / PI)).proof, Some(Proof::Rotation));
+
+    // Random groups: there must never be both a domain and a proof.
+    let (mut domains, mut proofs, mut neither, mut worst) = (0, 0, 0, 0.0f64);
+    for _ in 0..400 {
+        let size = 1.2 + random(&mut seed);
+        let g = [0; 2].map(|_| M([0; 4].map(|_| c(size * random(&mut seed), size * random(&mut seed)))));
+        let start = Instant::now();
+        let d = Domain::build(&g);
+        worst = worst.max(start.elapsed().as_secs_f64());
+        let proof = find_proof_in_words(&with_inverses(&g));
+        assert!(!(d.complete && proof.is_some()), "{g:?}");
+        assert!(d.proof.is_none() || d.outline.is_empty());
+        if d.complete { domains += 1 } else if d.proof.is_some() { proofs += 1 } else { neither += 1 }
+    }
+    println!("random groups: {domains} with a domain, {proofs} proved indiscrete, {neither} undecided; slowest {:.0} ms", 1e3 * worst);
+}
+
+#[test]
+fn geometrically_infinite() {
+    // How much of the sphere is found to be in the limit set. It should be all of it
+    // for the first, but that would take infinitely many faces.
+    for (name, g, least) in [("fibre", fibre(), 0.75), ("golden", golden(), 0.15)] {
+        let start = Instant::now();
+        let d = Domain::build(&g);
+        let time = start.elapsed();
+        assert!(!d.complete && d.proof.is_none() && !d.outline.is_empty());
+        let mut planes: Vec<[u32; 4]> = d.outline.iter().map(|r| r.plane.map(f32::to_bits)).collect();
+        planes.dedup();
+        let near = sphere(20_000).filter(|&u| limit_distance(&d, u, EPS).0 < PIXEL).count();
+        assert!(near as f64 > least * 20_000.0, "{name}");
+        println!("{name}: {} faces outlined, {} used, {:?}, {:.1}% within a pixel", planes.len(), d.face_count, time, near as f64 / 200.0);
     }
 }
 

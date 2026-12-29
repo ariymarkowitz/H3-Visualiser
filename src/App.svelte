@@ -26,7 +26,7 @@
   let showDomain = $state(false)
   let status: Status | undefined = $state()
   // A trivial group's domain is the whole ball, which has no faces to show.
-  let hasDomain = $derived(!!status && status.discrete && status.faces > 0)
+  let hasDomain = $derived(!!status && status.outlined)
 
   let isoFocus: { id: number; elt: number } | undefined = $state()
 
@@ -85,6 +85,12 @@
           {#if status.discrete}
             Dirichlet domain: {status.faces > 0 ? `${status.faces} faces` : 'whole ball'}
             {#if status.fullSphere}<br>Limit set: whole sphere{/if}
+          {:else if status.proof}
+            Not discrete:<br>
+            {status.proof === 'rotation' ? 'has a rotation of infinite order' : 'breaks Jørgensen’s inequality'}
+          {:else if status.outlined}
+            Dirichlet domain: unfinished at {status.faces} faces<br>
+            (may be infinite, or not discrete)
           {:else}
             No Dirichlet domain found<br>
             (may not be discrete)
@@ -135,7 +141,7 @@
     </div>
     <div class="sidebar-row">
       <input type="checkbox" id="domain" name="domain" bind:checked={showDomain} disabled={!hasDomain} />
-      <label for="domain">Dirichlet domain{status && !status.discrete ? ' (none found)' : ''}</label>
+      <label for="domain">Dirichlet domain{!status || status.discrete ? '' : status.outlined ? ' (approximate)' : ' (none)'}</label>
     </div>
     <div class="sidebar-row">
       <button onclick={copyUrlReference} disabled={urlReferenceCopied}>

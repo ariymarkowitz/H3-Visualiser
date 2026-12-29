@@ -32,9 +32,11 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
 - The animation buttons will animate the transformation of the graph by either of the given matrices.
 
-- The text in the corner of the picture says whether a Dirichlet domain was found for the group. If one was, the group is discrete (up to rounding error) and the limit set is accurate. If not, the group may not be discrete, and the limit set is only a rough picture.
+- The text in the corner of the picture says whether a Dirichlet domain was found for the group. If one was, the group is discrete (up to rounding error) and the limit set is accurate. If not, there are two other cases:
+    - The group is shown not to be discrete. Either two of its elements break Jørgensen's inequality, |tr²A - 4| + |tr[A, B] - 2| ≥ 1, which holds in every discrete group that isn't elementary, or it has a rotation of infinite order. (This is up to rounding error, and rotations of order over 1000 are taken to have infinite order.) The limit set is then only a rough picture.
+    - Neither was shown. The group may be geometrically infinite, so that its domain has infinitely many faces, or it may not be discrete. The faces found so far give a polyhedron containing the domain, which is shown in place of it (near the origin the two are usually the same), and a limit set which can have gaps that shouldn't be there.
 
-- The 'Dirichlet domain' checkbox shows the domain, if one was found. It is the set of points at least as close to a base point as to the rest of the base point's orbit, so the group's copies of it fill H3. The base point is the origin, unless some element of the group fixes the origin or nearly does; then another is used. If the limit set is the whole sphere, it must be translucent or hidden for the domain to be seen.
+- The 'Dirichlet domain' checkbox shows the domain, or the approximate one. It is the set of points at least as close to a base point as to the rest of the base point's orbit, so the group's copies of it fill H3. The base point is the origin, unless some element of the group fixes the origin or nearly does; then another is used. If the limit set is the whole sphere, it must be translucent or hidden for the domain to be seen.
 
 Note: The rendering is optimised by truncating paths with edges that become sufficiently short in euclidean space. In some cases, this can cause large branches to get cut off if the distance to the origin oscillates significantly along a path. This does not affect the limit set.
 

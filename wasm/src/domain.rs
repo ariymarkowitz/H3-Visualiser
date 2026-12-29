@@ -8,10 +8,12 @@
 //! points: when the derivative of g⁻¹ at z is more than 1).
 //!
 //! The faces are found by closing up the generators: a product of two face
-//! elements that cuts D is added as a new face. Once no product cuts D, its
-//! faces match up in pairs. By Poincaré's theorem D is then the true domain if
+//! elements that cuts D is added as a new face. Only products that show a face not
+//! matching its partner are tried, until there are none; then the rest are checked
+//! too. Once no product cuts D, its faces match up in pairs. By Poincaré's theorem D is then the true domain if
 //! the copies of D around each edge also fit together exactly.
 
+use crate::discrete::{find_proof, find_proof_in_words, Proof};
 use crate::math::*;
 use crate::tree::symmetric_generators;
 use std::{collections::HashSet, f64::consts::PI};
@@ -22,8 +24,12 @@ const PLANE_EPS: f64 = 1e-10;
 const BALL_EPS: f64 = 1e-8;
 /// Elements moving the origin less than this mean the origin is a bad base point.
 const MIN_COSH: f64 = 1.0 + 2e-4;
+/// Many more than this, and rounding errors in long words can spoil the domain of a
+/// geometrically infinite group.
 const MAX_ACTIVE: usize = 90;
 const MAX_PRODUCTS: usize = 60_000;
+/// Geometrically finite groups take far fewer rounds than this.
+const MAX_ROUNDS: usize = 60;
 /// The most copies of D to look for around an edge.
 const MAX_CYCLE: usize = 400;
 /// Limits on what is sent to the shader.
@@ -31,7 +37,7 @@ const MAX_STEPS: usize = 192;
 const MAX_POINTS: usize = 64;
 /// How many limit points to choose those from.
 const MAX_CANDIDATES: usize = 2000;
-/// Without a true domain the picture is approximate anyway, so it is kept cheap.
+/// If the group isn't discrete there is no true picture, so it is kept cheap.
 const MAX_ROUGH_FACES: usize = 20;
 const MAX_ROUGH_STEPS: usize = 32;
 /// The most a sped-up step may move the origin (as cosh), to suit f32.
@@ -268,6 +274,48 @@ impl Polyhedron {
             .collect()
     }
 
+    /// Pairs (a, b) of active elements where the product ab may cut the face of a.
+    /// That face should be taken by a⁻¹ onto the face of a⁻¹. If not, either the image
+    /// leaves D, and b is the face it leaves through, or it crosses an edge of the
+    /// face of a⁻¹, and b is the face on the other side. There are only about as many
+    /// of these as D has edges.
+    fn mismatches(&self, active: &[Element]) -> Vec<(usize, usize)> {
+        let sides: Vec<Vec<(V3, V3)>> = active
+            .iter()
+            .map(|e| {
+                let face = self.faces.iter().find(|f| f.element.as_ref().is_some_and(|g| g.id == e.id));
+                let polygon = face.map_or(&[][..], |f| &f.polygon);
+                (0..polygon.len()).filter_map(|i| clip_to_ball(polygon[i], polygon[(i + 1) % polygon.len()])).collect()
+            })
+            .collect();
+        let mut out = vec![];
+        for (i, a) in active.iter().enumerate() {
+            // Some points of the face, inside the ball.
+            let mut points: Vec<V3> = sides[i].iter().map(|&(p, q)| lerp(p, q, 0.5)).collect();
+            if !points.is_empty() {
+                points.push(scale(points.iter().fold([0.0; 3], |s, p| [0, 1, 2].map(|i| s[i] + p[i])), 1.0 / points.len() as f64));
+            }
+            let nearest = scale(a.n, a.off);
+            if self.faces.iter().all(|f| dot(f.n, nearest) <= f.off + PLANE_EPS) {
+                points.push(nearest);
+            }
+            let back = a.m.inv();
+            for p in points {
+                let image = act_klein(&back, p);
+                // The first face on the way from o to the image.
+                let exit = active.iter().map(|e| dot(e.n, image) / e.off).enumerate().max_by(|a, b| a.1.total_cmp(&b.1));
+                out.extend(exit.filter(|&(_, r)| r > 1.0 + 1e-9).map(|(j, _)| (i, j)));
+            }
+            // An element and its inverse are added together, as ids 2k and 2k + 1.
+            let Some(partner) = active.iter().position(|e| e.id == a.id ^ 1) else { continue };
+            for &(p, q) in &sides[partner] {
+                let on = |e: &Element, x: V3| (dot(e.n, x) - e.off).abs() < 1e-8;
+                out.extend((0..active.len()).filter(|&j| j != partner && on(&active[j], p) && on(&active[j], q)).map(|j| (i, j)));
+            }
+        }
+        out
+    }
+
     /// Walks through the copies of D around each edge, which should come back to D
     /// after one turn.
     fn check_edges(&self, active: &[Element]) -> Edges {
@@ -446,7 +494,11 @@ pub struct Domain {
     /// Whether the limit set is the whole sphere.
     pub full: bool,
     pub cusp_count: usize,
-    /// The outlines of the faces, if the domain is complete.
+    /// Proof that the group isn't discrete, if one was found.
+    pub proof: Option<Proof>,
+    /// The outlines of the faces. If the domain isn't complete, they are those of a
+    /// larger polyhedron cut out by the elements found, unless there is a proof that
+    /// there is no domain.
     pub outline: Vec<Rim>,
 }
 
@@ -482,16 +534,21 @@ struct Closure {
     complete: bool,
     /// The origin is fixed, or nearly, by a non-trivial element.
     bad_base: bool,
+    /// The last such element found.
+    fixing: Option<M>,
 }
 
-fn close_up(gens: &[(M, Word)]) -> Closure {
+/// Stops early if there are more than `max_active` faces.
+fn close_up(gens: &[(M, Word)], max_active: usize) -> Closure {
     let mut poly = Polyhedron::new();
     let mut next_id = 0;
-    let mut bad_base = false;
+    let mut fixing: Option<M> = None;
     let mut add = |poly: &mut Polyhedron, m: M, word: Word| {
         let cosh = m.orbit_point().0;
         if cosh < MIN_COSH {
-            bad_base |= !m.is_identity(1e-6);
+            if !m.is_identity(1e-6) {
+                fixing = Some(m);
+            }
             return false;
         }
         for (m, word) in [(m.inv(), inverse_word(&word)), (m, word)] {
@@ -509,18 +566,23 @@ fn close_up(gens: &[(M, Word)]) -> Closure {
 
     let mut tested: HashSet<(u32, u32)> = HashSet::new();
     let mut complete = false;
-    'search: loop {
+    // Whether to try every product, as a last check.
+    let mut every = false;
+    'search: for _ in 0..MAX_ROUNDS {
         let active = poly.active();
-        if active.len() > MAX_ACTIVE {
+        if active.len() > max_active {
             break;
         }
+        let pairs = if every {
+            (0..active.len()).flat_map(|i| (0..active.len()).map(move |j| (i, j))).collect()
+        } else {
+            poly.mismatches(&active)
+        };
         let mut products: Vec<(f64, M, usize, usize)> = vec![];
-        for (i, a) in active.iter().enumerate() {
-            for (j, b) in active.iter().enumerate() {
-                if tested.insert((a.id, b.id)) {
-                    let m = a.m.mul(&b.m);
-                    products.push((m.orbit_point().0, m, i, j));
-                }
+        for (i, j) in pairs {
+            if tested.insert((active[i].id, active[j].id)) {
+                let m = active[i].m.mul(&active[j].m);
+                products.push((m.orbit_point().0, m, i, j));
             }
         }
         // Small displacements first: they cut the most, leaving less to do.
@@ -535,7 +597,8 @@ fn close_up(gens: &[(M, Word)]) -> Closure {
         if tested.len() > MAX_PRODUCTS {
             break;
         }
-        if changed {
+        if changed || !every {
+            every = !changed;
             continue;
         }
         // The faces pair up. Check the copies of D around each edge.
@@ -578,11 +641,9 @@ fn close_up(gens: &[(M, Word)]) -> Closure {
     drop(add);
     let mut active = poly.active();
     active.sort_by(|a, b| a.cosh.total_cmp(&b.cosh));
+    let bad_base = fixing.is_some();
     let complete = complete && !bad_base;
-    if !complete {
-        active.truncate(MAX_ROUGH_FACES);
-    }
-    Closure { poly, active, complete, bad_base }
+    Closure { poly, active, complete, bad_base, fixing }
 }
 
 /// Finds the parabolics fixing an ideal point of the domain, by following it
@@ -650,6 +711,10 @@ fn translation(n: V3, d: f64) -> M {
 impl Domain {
     pub fn build(input: &[M]) -> Domain {
         let gens: Vec<(M, Word)> = symmetric_generators(input).iter().map(|g| (g.m, vec![g.label as u8])).collect();
+        // If there is a proof already, there is no domain to look for.
+        let plain: Vec<M> = gens.iter().map(|g| g.0).collect();
+        let proof = find_proof_in_words(&plain);
+        let max_active = if proof.is_some() { MAX_ROUGH_FACES } else { MAX_ACTIVE };
         // The origin first, as it is usually the most symmetric choice. It can't be
         // used if an element fixes it, and then other points are tried.
         const BASES: [(V3, f64); 5] = [
@@ -663,7 +728,7 @@ impl Domain {
         for (n, d) in BASES {
             let base = translation(n, d);
             let moved: Vec<_> = gens.iter().map(|(m, w)| (base.inv().mul(m).mul(&base), w.clone())).collect();
-            let closure = close_up(&moved);
+            let closure = close_up(&moved, max_active);
             let done = closure.complete || !closure.bad_base;
             if done || first.is_none() {
                 first = Some((closure, base));
@@ -673,10 +738,16 @@ impl Domain {
             }
         }
         let (closure, base) = first.unwrap();
-        Domain::from_closure(closure, base)
+        let mut known: Vec<M> = closure.active.iter().map(|e| base.mul(&e.m).mul(&base.inv())).collect();
+        known.extend(&closure.fixing.map(|m| base.mul(&m).mul(&base.inv())));
+        let proof = if closure.complete { None } else { proof.or_else(|| find_proof(&plain, &known)) };
+        Domain { proof, ..Domain::from_closure(closure, base, proof.is_some()) }
     }
 
-    fn from_closure(Closure { poly, active, complete, .. }: Closure, base: M) -> Domain {
+    fn from_closure(Closure { poly, mut active, complete, bad_base, .. }: Closure, base: M, indiscrete: bool) -> Domain {
+        if indiscrete {
+            active.truncate(MAX_ROUGH_FACES);
+        }
         let mut steps: Vec<Step> = active.iter().map(|e| Step::new(&e.m, &e.word)).collect();
         let face_count = steps.len();
 
@@ -720,7 +791,7 @@ impl Domain {
                 shortcuts.push((e.m, e.word.clone()));
             }
         }
-        let max_steps = if complete { MAX_STEPS } else { MAX_ROUGH_STEPS };
+        let max_steps = if indiscrete { MAX_ROUGH_STEPS } else { MAX_STEPS };
         let mut seen: Vec<M> = active.iter().map(|e| e.m).collect();
         'shortcuts: for (m, word) in shortcuts {
             for (mut m, mut word) in [(m.inv(), inverse_word(&word)), (m, word)] {
@@ -753,7 +824,8 @@ impl Domain {
             complete,
             full: complete && face_count > 0 && reach.sqrt() < 1.0 + 1e-6,
             cusp_count,
-            outline: if complete { poly.outline() } else { vec![] },
+            outline: if !indiscrete && !bad_base { poly.outline() } else { vec![] },
+            proof: None,
         }
     }
 }

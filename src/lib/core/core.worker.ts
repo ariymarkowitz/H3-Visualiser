@@ -8,7 +8,7 @@ type Core = { memory: WebAssembly.Memory } & {
 } & Record<
   | 'input_ptr'
   | 'vertices_ptr' | 'vertex_count' | 'edges_ptr' | 'edge_count' | 'generators_ptr' | 'generator_count' | 'tree_truncated'
-  | 'steps_ptr' | 'step_count' | 'face_count' | 'points_ptr' | 'point_count' | 'outline_ptr' | 'outline_count' | 'base_ptr' | 'domain_complete' | 'limit_set_full',
+  | 'steps_ptr' | 'step_count' | 'face_count' | 'points_ptr' | 'point_count' | 'outline_ptr' | 'outline_count' | 'base_ptr' | 'domain_complete' | 'limit_set_full' | 'indiscrete_proof',
   () => number
 >
 
@@ -52,6 +52,7 @@ function run(core: Core, request: Request): TreeResult | DomainResult {
     base: Array.from(new Float32Array(read(core.base_ptr(), 32))),
     faceCount: core.face_count(),
     complete: !!core.domain_complete(),
+    proof: ([undefined, 'jorgensen', 'rotation'] as const)[core.indiscrete_proof()],
     full: !!core.limit_set_full(),
   }
 }

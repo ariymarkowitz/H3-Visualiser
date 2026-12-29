@@ -29,7 +29,12 @@ export interface Status {
   edges: number
   truncated: boolean
   faces: number
+  // Whether the group was shown to be discrete, by finding its Dirichlet domain.
   discrete: boolean
+  // Why it isn't discrete, if that was shown.
+  proof: DomainResult['proof']
+  // Whether there are faces to show, even if only of an approximate domain.
+  outlined: boolean
   fullSphere: boolean
 }
 
@@ -389,6 +394,8 @@ export class Renderer {
 
   #setDomain(result: DomainResult) {
     this.#domain = result
+    // The approximate domains have the most faces, so are the slowest to draw with.
+    if (!result.complete && !result.proof) this.#scale = MIN_SCALE
     for (const b of this.#domainBuffers) b.destroy()
     // A binding can't be empty, so there is room for at least one of each.
     this.#domainBuffers = [result.steps, result.points, result.outline].map(data => {
@@ -426,6 +433,8 @@ export class Renderer {
       truncated: this.#tree.truncated,
       faces: this.#domain.faceCount,
       discrete: this.#domain.complete,
+      proof: this.#domain.proof,
+      outlined: this.#domain.outline.byteLength > 0,
       fullSphere: this.#domain.full,
     })
   }

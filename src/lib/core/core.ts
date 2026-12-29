@@ -33,12 +33,16 @@ export interface DomainResult {
   time: number
   steps: ArrayBuffer
   points: ArrayBuffer
-  // Empty unless the domain is complete.
+  // If the domain isn't complete, this is for a polyhedron containing it. Empty if
+  // the group isn't discrete, or no good base point was found.
   outline: ArrayBuffer
   base: number[]
   faceCount: number
   // Whether a Dirichlet domain was found, so the group is discrete.
   complete: boolean
+  // Proof that the group isn't discrete, if one was found: a pair of elements that
+  // breaks Jørgensen's inequality, or a rotation of infinite order.
+  proof: 'jorgensen' | 'rotation' | undefined
   // Whether the limit set is the whole sphere.
   full: boolean
 }
