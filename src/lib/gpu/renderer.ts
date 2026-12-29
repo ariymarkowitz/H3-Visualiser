@@ -36,8 +36,8 @@ export interface Status {
 const SAMPLES = 4
 const DEPTH_FORMAT = 'depth24plus'
 const LIMIT_FORMAT = 'rgba8unorm'
-// Line segments per edge at each level of detail.
-const SEGMENTS = [1, 5, 24]
+// Segments along each edge, and pieces around it, at each level of detail.
+const LEVELS = [[1, 1], [5, 1], [24, 1], [24, 8]]
 const MIN_EDGE_SIZE = 0.005
 const MAX_VERTICES = 600_000
 
@@ -135,7 +135,7 @@ export class Renderer {
     this.#domainUniform = uniform(DOMAIN_FLOATS)
     this.#lookUniforms = { back: uniform(4), front: uniform(4) }
     this.#draws = device.createBuffer({
-      size: 4 * 4 * (SEGMENTS.length + 1),
+      size: 4 * 4 * (LEVELS.length + 1),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
     })
     this.#sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
@@ -152,7 +152,7 @@ export class Renderer {
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
         ...[1, 2].map(binding => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' as const } })),
-        ...[3, 4, 5, 6, 7].map(binding => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' as const } })),
+        ...[3, 4, 5, 6, 7, 8].map(binding => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' as const } })),
       ],
     })
     const cullPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#cullLayout] })
@@ -161,18 +161,18 @@ export class Renderer {
     this.#cullEdges = compute('cullEdges')
     this.#cullNodes = compute('cullNodes')
 
-    const treePipeline = (vertex: string, fragment: string, segments = 1, soft = true) =>
+    const treePipeline = (vertex: string, fragment: string, constants = {}, soft = true) =>
       device.createRenderPipeline({
         layout: 'auto',
-        vertex: { module: tree, entryPoint: vertex, constants: vertex === 'edgeVertex' ? { SEGMENTS: segments } : {} },
+        vertex: { module: tree, entryPoint: vertex, constants },
         fragment: { module: tree, entryPoint: fragment, targets: [{ format }] },
         primitive: { topology: 'triangle-strip' },
         depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
         multisample: { count: SAMPLES, alphaToCoverageEnabled: soft },
       })
-    this.#edgePipelines = SEGMENTS.map(n => treePipeline('edgeVertex', 'edgeFragment', n))
+    this.#edgePipelines = LEVELS.map(([SEGMENTS, PIECES]) => treePipeline('edgeVertex', 'edgeFragment', { SEGMENTS, PIECES }))
     this.#nodePipeline = treePipeline('nodeVertex', 'nodeFragment')
-    this.#axisPipeline = treePipeline('axisVertex', 'axisFragment', 1, false)
+    this.#axisPipeline = treePipeline('axisVertex', 'axisFragment', {}, false)
 
     this.#limitPipeline = device.createRenderPipeline({
       layout: 'auto',
@@ -311,7 +311,7 @@ export class Renderer {
       buffers = this.#treeBuffers = {
         vertices: this.#storage(16 * v),
         edges: this.#storage(8 * e),
-        visible: [...SEGMENTS.map(() => this.#storage(4 * e)), this.#storage(4 * v)],
+        visible: [...LEVELS.map(() => this.#storage(4 * e)), this.#storage(4 * v)],
       }
     }
     this.#device.queue.writeBuffer(buffers.vertices, 0, result.vertices)
@@ -321,11 +321,11 @@ export class Renderer {
     // Bound at their used size, which the shader reads as the array length.
     const vertexData = { buffer: buffers.vertices, size: 16 * vertices }
     const edgeData = { buffer: buffers.edges, size: 8 * edges }
-    const [coarse, medium, fine, nodes] = buffers.visible.map(buffer => ({ buffer }))
+    const [coarse, medium, fine, thick, nodes] = buffers.visible.map(buffer => ({ buffer }))
     this.#treeBindings = {
       cull: this.#device.createBindGroup({
         layout: this.#cullLayout,
-        entries: [frame, vertexData, edgeData, { buffer: this.#draws }, coarse, medium, fine, nodes].map((resource, binding) => ({
+        entries: [frame, vertexData, edgeData, { buffer: this.#draws }, coarse, medium, fine, thick, nodes].map((resource, binding) => ({
           binding,
           resource,
         })),
@@ -465,7 +465,7 @@ export class Renderer {
 
     const tree = this.#treeBindings
     if (tree && this.#tree) {
-      const draws = [...SEGMENTS.map(n => 2 * (n + 1)), 4].flatMap(count => [count, 0, 0, 0])
+      const draws = [...LEVELS.map(([segments, pieces]) => pieces * (2 * segments + 4)), 4].flatMap(count => [count, 0, 0, 0])
       device.queue.writeBuffer(this.#draws, 0, new Uint32Array(draws))
       const pass = encoder.beginComputePass()
       pass.setBindGroup(0, tree.cull)

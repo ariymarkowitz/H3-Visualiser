@@ -10,12 +10,13 @@ struct Draw {
 
 @group(0) @binding(1) var<storage, read> vertices: array<vec4f>;
 @group(0) @binding(2) var<storage, read> edges: array<vec2u>;
-// Three levels of detail, then the vertices.
-@group(0) @binding(3) var<storage, read_write> draws: array<Draw, 4>;
+// Four levels of detail, then the vertices.
+@group(0) @binding(3) var<storage, read_write> draws: array<Draw, 5>;
 @group(0) @binding(4) var<storage, read_write> coarse: array<u32>;
 @group(0) @binding(5) var<storage, read_write> medium: array<u32>;
 @group(0) @binding(6) var<storage, read_write> fine: array<u32>;
-@group(0) @binding(7) var<storage, read_write> nodes: array<u32>;
+@group(0) @binding(7) var<storage, read_write> thick: array<u32>;
+@group(0) @binding(8) var<storage, read_write> nodes: array<u32>;
 
 const INDEX_MASK = 0x0fffffffu;
 
@@ -38,7 +39,12 @@ fn cullEdges(@builtin(global_invocation_id) id: vec3u) {
 
   let size = distance(a, b) / pixelAt((a + b) / 2.0);
   if (size < 0.5) { return; }
-  if (size < 6.0) {
+  // Thick enough for the shape of its ends to show, and long enough to see
+  // between its vertices.
+  let radius = max(tubeRadius(a) / pixelAt(a), tubeRadius(b) / pixelAt(b));
+  if (radius > 2.0 * frame.density && size > 5.0 * radius) {
+    thick[atomicAdd(&draws[3].instanceCount, 1u)] = i;
+  } else if (size < 6.0) {
     coarse[atomicAdd(&draws[0].instanceCount, 1u)] = i;
   } else if (size < 60.0) {
     medium[atomicAdd(&draws[1].instanceCount, 1u)] = i;
@@ -54,6 +60,6 @@ fn cullNodes(@builtin(global_invocation_id) id: vec3u) {
   let p = toBall(moved(vertices[i].xyz));
   let clip = frame.viewProj * vec4f(p, 1.0);
   if (offScreen(clip, clip)) { return; }
-  if (tubeRadius(p) < 0.6 * pixelAt(p) * frame.density) { return; }
-  nodes[atomicAdd(&draws[3].instanceCount, 1u)] = i;
+  if (!nodeShown(p)) { return; }
+  nodes[atomicAdd(&draws[4].instanceCount, 1u)] = i;
 }

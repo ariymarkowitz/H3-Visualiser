@@ -52,3 +52,8 @@ fn pixelAt(p: vec3f) -> f32 {
 fn tubeRadius(p: vec3f) -> f32 {
   return frame.tube * max(1.0 - dot(p, p), 0.0);
 }
+
+// Whether a vertex at p is big enough to draw.
+fn nodeShown(p: vec3f) -> bool {
+  return tubeRadius(p) >= 0.6 * pixelAt(p) * frame.density;
+}
