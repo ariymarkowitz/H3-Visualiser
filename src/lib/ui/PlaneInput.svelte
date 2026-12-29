@@ -25,8 +25,11 @@
 
   function syncCanvasSize() {
     const dpr = window.devicePixelRatio || 1
-    width = canvas.clientWidth * dpr
-    height = canvas.clientHeight * dpr
+    const [w, h] = [canvas.clientWidth, canvas.clientHeight].map(n => Math.round(n * dpr))
+    // Setting the size clears the canvas, and it is only redrawn if the size changes.
+    if (w === width && h === height) return
+    width = w
+    height = h
     canvas.width = width
     canvas.height = height
   }
@@ -162,8 +165,8 @@
 
 <style>
   .plane-input {
-    width: 270px;
-    height: 270px;
+    width: var(--plane-size);
+    height: var(--plane-size);
     border: 2px solid var(--ui-thickBorder);
   }
   .plane-input-canvas {

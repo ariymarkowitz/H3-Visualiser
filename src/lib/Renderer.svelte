@@ -1,17 +1,15 @@
 <script lang="ts" module>
   import type { Snippet } from 'svelte'
-  import type { RGB, Status } from './gpu/renderer'
+  import type { LimitSetColor, LimitSetVisibility, RGB, Status } from './gpu/renderer'
 
   export type RendererProps = {
-    // Largest size, in CSS pixels.
-    size: number
     depth: number
     gens: CMat[]
     // For each isometry in gens, the colors of it and its inverse.
     rawColors: string[][]
     letterColors: string[][]
-    limitSet: LimitSetMode
-    translucent: boolean
+    limitSetColor: LimitSetColor
+    limitSetVisibility: LimitSetVisibility
     // Shown only if one is found.
     showDomain: boolean
     animateIso?: CMat
@@ -19,8 +17,6 @@
     // Laid over the picture.
     children?: Snippet
   }
-
-  export type LimitSetMode = 'off' | 'plain' | 'colored'
 
   const parser = document.createElement('canvas').getContext('2d')!
 
@@ -38,7 +34,7 @@
   import { mId, mpow, type CMat } from './math/math'
   import { getTheme } from '../style/themes/themes.svelte'
 
-  let { size, depth, gens, rawColors, letterColors, limitSet, translucent, showDomain, animateIso, onstatus, children }: RendererProps = $props()
+  let { depth, gens, rawColors, letterColors, limitSetColor, limitSetVisibility, showDomain, animateIso, onstatus, children }: RendererProps = $props()
 
   let canvas: HTMLCanvasElement
   let renderer: Renderer | undefined = $state.raw()
@@ -54,8 +50,8 @@
       axes: theme.canvas.axisColors.map(parseColor),
       generators: rawColors.flat().map(parseColor),
       letters: letterColors.flat().map(parseColor),
-      limitSet,
-      translucent,
+      limitSetColor,
+      limitSetVisibility,
       domain: showDomain ? parseColor(theme.canvas.domainColor) : undefined,
     })
   })
@@ -106,7 +102,7 @@
   })
 </script>
 
-<div class="tree" style:max-width={`${size}px`}>
+<div class="tree">
   <canvas bind:this={canvas}></canvas>
   {@render children?.()}
   {#if error}
@@ -115,10 +111,11 @@
 </div>
 
 <style>
+  /* The largest square that fits in the container. */
   .tree {
     position: relative;
-    width: 100%;
-    aspect-ratio: 1;
+    width: min(100cqw, 100cqh);
+    height: min(100cqw, 100cqh);
   }
 
   canvas {

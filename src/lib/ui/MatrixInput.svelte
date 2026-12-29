@@ -38,8 +38,8 @@
     grid-template-columns: repeat(2, 1fr);
     grid-template-rows: repeat(2, 1fr);
     gap: 3px;
-    width: 170px;
-    height: 80px;
+    width: var(--matrix-width);
+    height: var(--matrix-height);
 
     input {
         background: none;
@@ -56,7 +56,7 @@
 
   .matrix-bracket {
     width: 6px;
-    height: 95px;
+    height: calc(var(--matrix-height) + 10px);
     border: 2px solid var(--ui-thickBorder);
     border-radius: 1px;
     box-sizing: border-box;

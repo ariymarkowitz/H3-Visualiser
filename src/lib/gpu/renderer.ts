@@ -11,6 +11,10 @@ import treeCode from './tree.wgsl?raw'
 
 export type RGB = [number, number, number]
 
+export type LimitSetColor = 'plain' | 'generator'
+// With partial visibility, the tree shows through the limit set.
+export type LimitSetVisibility = 'none' | 'partial' | 'full'
+
 export interface Look {
   background: RGB
   foreground: RGB
@@ -18,9 +22,8 @@ export interface Look {
   // Colors of g₁, g₁⁻¹, g₂, g₂⁻¹ in the tree and in the limit set.
   generators: RGB[]
   letters: RGB[]
-  limitSet: 'off' | 'plain' | 'colored'
-  // Whether the tree shows through the limit set.
-  translucent: boolean
+  limitSetColor: LimitSetColor
+  limitSetVisibility: LimitSetVisibility
   // The color to draw the Dirichlet domain in, if it is shown.
   domain: RGB | undefined
 }
@@ -284,7 +287,7 @@ export class Renderer {
 
   setLook(look: Look) {
     const old = this.#look
-    const colors = (l: Look) => JSON.stringify([l.limitSet, l.letters, l.foreground])
+    const colors = (l: Look) => JSON.stringify([l.limitSetColor, l.letters, l.foreground])
     if (!old || colors(old) !== colors(look)) this.#storedStrips = 0
     this.#look = look
     this.#device.queue.writeBuffer(this.#axesUniform, 0, new Float32Array(look.axes.flatMap(c => [...c, 1])))
@@ -499,7 +502,7 @@ export class Renderer {
 
     // A limit set covering the whole sphere has no gaps to see the tree through,
     // so it is made fainter.
-    const [back, front] = !look.translucent ? [1, 1] : domain.full ? [0.5, 0.15] : [0.6, 0.4]
+    const [back, front] = look.limitSetVisibility !== 'partial' ? [1, 1] : domain.full ? [0.5, 0.15] : [0.6, 0.4]
     queue.writeBuffer(this.#lookUniforms.back, 0, new Float32Array([back, 0, scale]))
     queue.writeBuffer(this.#lookUniforms.front, 0, new Float32Array([front, 1, scale]))
   }
@@ -516,8 +519,8 @@ export class Renderer {
     const pointCount = domain.points.byteLength / 16
     u[24] = domain.steps.byteLength / 64
     u[25] = domain.faceCount
-    u[26] = look.limitSet === 'off' ? 0 : pointCount
-    u[27] = look.limitSet === 'colored' ? 1 : 0
+    u[26] = look.limitSetVisibility === 'none' ? 0 : pointCount
+    u[27] = look.limitSetColor === 'generator' ? 1 : 0
     l[28] = scale
     // One or two limit points would be easy to miss at the usual width.
     l[29] = pointCount <= 2 ? 3 : 1
@@ -536,7 +539,7 @@ export class Renderer {
   // Whether to carry on filling the store.
   #storeWanted(): boolean {
     return this.#scale < 1 && !this.#moved && this.#storedStrips < STORE_STRIPS && !!this.#storeBindings
-      && this.#look!.limitSet !== 'off'
+      && this.#look!.limitSetVisibility !== 'none'
       // The group may be about to change again.
       && performance.now() - this.#lastDomain > SETTLE_MS
   }
@@ -599,7 +602,7 @@ export class Renderer {
         storeOp: 'store' as const,
       })),
     })
-    if (this.#limitBindings && this.#look!.limitSet !== 'off') {
+    if (this.#limitBindings && this.#look!.limitSetVisibility !== 'none') {
       const [width, height] = [front.width, front.height].map(n => Math.ceil(n * scale))
       pass.setViewport(0, 0, width, height, 0, 1)
       if (strip !== undefined) {

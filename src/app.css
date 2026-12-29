@@ -1,8 +1,33 @@
+/* Sizes of the controls. */
+:root {
+  --font-size: 14px;
+  --control-padding: 0.55em 0.6em;
+  --row-gap: 15px;
+  --item-gap: 10px;
+  --label-gap: 5px;
+  --sidebar-width: 325px;
+  --matrix-width: 164px;
+  --matrix-height: 66px;
+  --plane-size: clamp(190px, 26vh, 260px);
+
+  /* Condensed, to fit beside the picture in a short window. */
+  @media screen and (max-height: 795px) and (min-width: 601px) {
+    --font-size: 13px;
+    --control-padding: 0.4em 0.5em;
+    --row-gap: clamp(9px, 9px + (100vh - 640px) * 0.06, 15px);
+    --item-gap: 8px;
+    --label-gap: 3px;
+    --sidebar-width: 290px;
+    --matrix-width: 146px;
+    --matrix-height: 52px;
+    --plane-size: clamp(150px, 26vh, 190px);
+  }
+}
 
 body {
   color: var(--ui-textColor);
   background-color: var(--ui-background);
-  font: 15px sans-serif;
+  font: var(--font-size) sans-serif;
   margin: 0;
 }
 hr {
@@ -17,7 +42,7 @@ input[type='text'], select, button {
   color: inherit;
   width: 100%;
   border: 1px solid var(--ui-border);
-  padding: 0.7em;
+  padding: var(--control-padding);
   box-sizing: border-box;
   border-radius: 4px;
 }
@@ -41,16 +66,16 @@ input[type='checkbox'] {
   display: grid;
   place-content: center;
   margin: 0;
-  width: 18px;
-  height: 18px;
+  width: 14px;
+  height: 14px;
   border: 2px solid var(--ui-thickBorder);
   background-color: none;
 }
 
 input[type='checkbox']::before {
   content: '';
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
 }
 
 input[type='checkbox']:checked::before {

@@ -4,8 +4,8 @@
   import PlaneInput from './lib/ui/PlaneInput.svelte'
   import StepperInput from './lib/ui/StepperInput.svelte'
   import { getTheme, setThemeByName, themes } from './style/themes/themes.svelte'
-  import Renderer, { type LimitSetMode } from './lib/Renderer.svelte'
-  import type { Status } from './lib/gpu/renderer'
+  import Renderer from './lib/Renderer.svelte'
+  import type { LimitSetColor, LimitSetVisibility, Status } from './lib/gpu/renderer'
   import { MAX_DEPTH, MIN_DEPTH, parseInitialState, serializeState } from './lib/urlState'
   import { examples, matchesExample } from './lib/examples'
 
@@ -21,12 +21,10 @@
   let gens = $derived(activeIdx.map(i => matrices[i]))
   let rawColors = $derived(activeIdx.map(i => getTheme().canvas.isometryColors[i]))
   let letterColors = $derived(activeIdx.map(i => getTheme().canvas.limitSetColors[i]))
-  let limitSet: LimitSetMode = $state('colored')
-  let translucent = $state(false)
+  let limitSetColor: LimitSetColor = $state('generator')
+  let limitSetVisibility: LimitSetVisibility = $state('full')
   let showDomain = $state(false)
   let status: Status | undefined = $state()
-  // A trivial group's domain is the whole ball, which has no faces to show.
-  let hasDomain = $derived(!!status && status.outlined)
 
   let isoFocus: { id: number; elt: number } | undefined = $state()
 
@@ -75,8 +73,7 @@
 <main>
   <div class="render-container">
     <Renderer
-      size={800}
-      {gens} {rawColors} {letterColors} {depth} {limitSet} {translucent} {showDomain} {animateIso}
+      {gens} {rawColors} {letterColors} {depth} {limitSetColor} {limitSetVisibility} {showDomain} {animateIso}
       onstatus={s => status = s}
     >
       {#if status && gens.length > 0}
@@ -131,16 +128,24 @@
       </select>
     </div>
     <div class="sidebar-row">
-      <label for="limit-set">Limit&nbsp;set</label> <select id="limit-set" bind:value={limitSet}>
-        <option value="colored">By generator</option>
-        <option value="plain">Plain</option>
-        <option value="off">Hidden</option>
-      </select>
-      <input type="checkbox" id="translucent" name="translucent" bind:checked={translucent} disabled={limitSet === 'off'} />
-      <label for="translucent">Translucent</label>
+      <label class="field">
+        Limit set colour
+        <select bind:value={limitSetColor}>
+          <option value="plain">Plain</option>
+          <option value="generator">By generator</option>
+        </select>
+      </label>
+      <label class="field">
+        Limit set visibility
+        <select bind:value={limitSetVisibility}>
+          <option value="none">None</option>
+          <option value="partial">Partial</option>
+          <option value="full">Full</option>
+        </select>
+      </label>
     </div>
     <div class="sidebar-row">
-      <input type="checkbox" id="domain" name="domain" bind:checked={showDomain} disabled={!hasDomain} />
+      <input type="checkbox" id="domain" name="domain" bind:checked={showDomain} />
       <label for="domain">Dirichlet domain{!status || status.discrete ? '' : status.outlined ? ' (approximate)' : ' (none)'}</label>
     </div>
     <div class="sidebar-row">
@@ -162,10 +167,13 @@
         </button>
       {/each}
     </div>
+    <div class="sidebar-row">
+      <a href="https://github.com/ariymarkowitz/H3-Visualiser" class="github" draggable=false target="_blank" rel="noopener noreferrer">
+        <img src="{getTheme().ui.githubImage}" alt="" width="16" height="16" draggable=false />
+        View source on GitHub
+      </a>
+    </div>
   </div>
-  <a href="https://github.com/ariymarkowitz/H3-Visualiser" class="github" draggable=false target="_blank" rel="noopener noreferrer">
-    <img src="{getTheme().ui.githubImage}" alt="Link to GitHub" width="40" height="40" draggable=false />
-  </a>
 </main>
 
 <style>
@@ -177,50 +185,70 @@ input[type='checkbox'][name='isometry2']:checked::before {
   background-color: var(--isometry-2);
 }
 
-input[type='checkbox'][name='translucent']:checked::before {
-  background-color: var(--ui-textColor);
-}
-
 input[type='checkbox'][name='domain']:checked::before {
   background-color: var(--domain);
 }
 
+/* The page itself never scrolls, so the picture is always in view. */
 main {
   display: flex;
   justify-content: center;
   flex-direction: row;
+  height: 100vh;
+  height: 100dvh;
 
   @media screen and (max-width: 600px) {
     flex-direction: column;
+    justify-content: flex-start;
   }
 }
 
 .render-container {
-  max-width: 800px;
-  flex: 1;
+  container-type: size;
+  flex: 0 1 min(800px, 100vh);
+  min-width: 0;
 
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
+  display: grid;
+  place-content: center;
+
+  @media screen and (max-width: 600px) {
+    flex: none;
+    height: min(100vw, 50vh);
+  }
 }
 
 .sidebar {
-  width: 330px;
+  flex: none;
+  width: var(--sidebar-width);
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: 10px 14px 10px 10px;
+
   display: flex;
   flex-direction: column;
-  gap: 1em;
-  margin: 10px 20px 10px 10px;
+  gap: var(--row-gap);
+
+  /* Centred if there is room, without cutting off the top if there isn't. */
+  .sidebar-row:first-child {
+    margin-top: auto;
+  }
+  .sidebar-row:last-child {
+    margin-bottom: auto;
+  }
 
   @media screen and (max-width: 600px) {
+    flex: 1;
+    min-height: 0;
     width: auto;
-    margin-right: 10px;
   }
 }
 
 .sidebar-row {
   display: flex;
   flex-direction: row;
-  gap: 10px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  gap: var(--item-gap);
   align-items: center;
 
   .row-center {
@@ -229,6 +257,13 @@ main {
     flex-direction: column;
     align-items: center;
   }
+
+  .field {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: var(--label-gap);
+  }
 }
 
 .status {
@@ -236,7 +271,7 @@ main {
   top: 10px;
   left: 10px;
   pointer-events: none;
-  font-size: 13px;
+  font-size: 12px;
   line-height: 1.5;
   opacity: 0.85;
   /* Keeps it readable where it overlaps the picture. */
@@ -249,14 +284,17 @@ main {
 }
 
 .github {
-  position:fixed;
-  bottom: 10px;
-  right: 10px;
-  opacity: 0.5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 auto;
+  color: inherit;
+  text-decoration: none;
+  opacity: 0.6;
   user-select: none;
   &:hover {
     opacity: 1;
+    text-decoration: underline;
   }
 }
-
 </style>
