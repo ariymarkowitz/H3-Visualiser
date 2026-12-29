@@ -38,7 +38,6 @@ struct Limit {
   scale: f32,
   // Half the width of the drawn line, in CSS pixels.
   lineWidth: f32,
-  glow: f32,
   // Whether the limit set is the whole sphere.
   full: u32,
   // The most steps to take before giving up on reaching D.
@@ -204,9 +203,7 @@ fn surface(u: vec3f, depth: f32, facing: f32) -> vec4f {
   // Seen at a slant, a pixel covers more of the sphere.
   let d = address.distance / pixel * sqrt(max(facing, 0.04));
   let half = limit.lineWidth * frame.density * limit.scale;
-  let core = 1.0 - smoothstep(half - 0.6, half + 0.6, d);
-  let halo = limit.glow * exp(-d / (7.0 * frame.density * limit.scale));
-  let alpha = max(core, halo);
+  let alpha = 1.0 - smoothstep(half - 0.6, half + 0.6, d);
   return vec4f(fog(addressColor(address.word), u, 0.5) * alpha, alpha);
 }
 

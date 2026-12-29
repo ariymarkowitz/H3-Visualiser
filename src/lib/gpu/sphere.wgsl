@@ -22,7 +22,7 @@ fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let miss = length(cross(frame.eye, ray));
   let pixel = fwidth(miss);
   let ring = clamp(1.3 * frame.density - abs(miss - 1.0) / pixel + 0.5, 0.0, 1.0);
-  let rim = select(0.0, 0.16 * pow(miss, 6.0), miss < 1.0);
+  let rim = select(0.0, 0.1 * pow(miss, 6.0), miss < 1.0);
   let alpha = max(ring, rim) * look.outline;
   return vec4f(frame.foreground * alpha, alpha) + limit * (1.0 - alpha);
 }

@@ -50,7 +50,7 @@ const MIN_SCALE = 0.35
 const SETTLE_MS = 120
 
 const FRAME_FLOATS = 76
-const LIMIT_FLOATS = 36
+const LIMIT_FLOATS = 32
 const DOMAIN_FLOATS = 20
 // Steps from the centre of a face of the domain to its outline.
 const DOMAIN_RINGS = 12
@@ -440,9 +440,8 @@ export class Renderer {
     l[28] = scale
     // One or two limit points would be easy to miss at the usual width.
     l[29] = pointCount <= 2 ? 3 : 1
-    l[30] = 0.35
-    u[31] = domain.full ? 1 : 0
-    u[32] = domain.complete ? 96 : 24
+    u[30] = domain.full ? 1 : 0
+    u[31] = domain.complete ? 96 : 24
     queue.writeBuffer(this.#limitUniform, 0, l)
 
     if (look.domain) {
