@@ -4,7 +4,8 @@
   import PlaneInput from './lib/ui/PlaneInput.svelte'
   import StepperInput from './lib/ui/StepperInput.svelte'
   import { getTheme, setThemeByName, themes } from './style/themes/themes.svelte'
-  import Renderer from './lib/Renderer.svelte'
+  import Renderer, { type LimitSetMode } from './lib/Renderer.svelte'
+  import type { Status } from './lib/gpu/renderer'
   import { MAX_DEPTH, MIN_DEPTH, parseInitialState, serializeState } from './lib/urlState'
   import { examples, matchesExample } from './lib/examples'
 
@@ -19,6 +20,13 @@
   let activeIdx = $derived([0, 1].filter(i => showIso[i] && !mIsSingular(matrices[i])))
   let gens = $derived(activeIdx.map(i => matrices[i]))
   let rawColors = $derived(activeIdx.map(i => getTheme().canvas.isometryColors[i]))
+  let letterColors = $derived(activeIdx.map(i => getTheme().canvas.limitSetColors[i]))
+  let limitSet: LimitSetMode = $state('colored')
+  let translucent = $state(false)
+  let showDomain = $state(false)
+  let status: Status | undefined = $state()
+  // A trivial group's domain is the whole ball, which has no faces to show.
+  let hasDomain = $derived(!!status && status.discrete && status.faces > 0)
 
   let isoFocus: { id: number; elt: number } | undefined = $state()
 
@@ -66,7 +74,24 @@
 
 <main>
   <div class="render-container">
-    <Renderer animateIso={animateIso} width={800} height={800} {gens} {rawColors} {depth} />
+    <Renderer
+      size={800}
+      {gens} {rawColors} {letterColors} {depth} {limitSet} {translucent} {showDomain} {animateIso}
+      onstatus={s => status = s}
+    >
+      {#if status && gens.length > 0}
+        <div class="status">
+          {status.edges.toLocaleString()} edges{status.truncated ? ' (limit reached)' : ''}<br>
+          {#if status.discrete}
+            Dirichlet domain: {status.faces > 0 ? `${status.faces} faces` : 'whole ball'}
+            {#if status.fullSphere}<br>Limit set: whole sphere{/if}
+          {:else}
+            No Dirichlet domain found<br>
+            (may not be discrete)
+          {/if}
+        </div>
+      {/if}
+    </Renderer>
   </div>
   <div class="sidebar">
     <div class="sidebar-row">
@@ -100,6 +125,19 @@
       </select>
     </div>
     <div class="sidebar-row">
+      <label for="limit-set">Limit&nbsp;set</label> <select id="limit-set" bind:value={limitSet}>
+        <option value="colored">By generator</option>
+        <option value="plain">Plain</option>
+        <option value="off">Hidden</option>
+      </select>
+      <input type="checkbox" id="translucent" name="translucent" bind:checked={translucent} disabled={limitSet === 'off'} />
+      <label for="translucent">Translucent</label>
+    </div>
+    <div class="sidebar-row">
+      <input type="checkbox" id="domain" name="domain" bind:checked={showDomain} disabled={!hasDomain} />
+      <label for="domain">Dirichlet domain{status && !status.discrete ? ' (none found)' : ''}</label>
+    </div>
+    <div class="sidebar-row">
       <button onclick={copyUrlReference} disabled={urlReferenceCopied}>
         {urlReferenceCopied ? "URL reference copied" : "Copy URL reference"}
       </button>
@@ -131,6 +169,14 @@ input[type='checkbox'][name='isometry1']:checked::before {
 
 input[type='checkbox'][name='isometry2']:checked::before {
   background-color: var(--isometry-2);
+}
+
+input[type='checkbox'][name='translucent']:checked::before {
+  background-color: var(--ui-textColor);
+}
+
+input[type='checkbox'][name='domain']:checked::before {
+  background-color: var(--domain);
 }
 
 main {
@@ -176,6 +222,23 @@ main {
     display: flex;
     flex-direction: column;
     align-items: center;
+  }
+}
+
+.status {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  pointer-events: none;
+  font-size: 13px;
+  line-height: 1.5;
+  opacity: 0.85;
+  /* Keeps it readable where it overlaps the picture. */
+  -webkit-text-stroke: 3px var(--ui-background);
+  paint-order: stroke fill;
+
+  @media screen and (max-width: 600px) {
+    font-size: 11px;
   }
 }
 

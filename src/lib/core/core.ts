@@ -1,0 +1,80 @@
+import type { CMat } from '../math/math'
+
+export type TreeRequest = {
+  kind: 'tree'
+  matrices: Float64Array
+  depth: number
+  // Elements whose edges are all shorter than this in the ball are not expanded.
+  minSize: number
+  maxVertices: number
+}
+
+export type DomainRequest = {
+  kind: 'domain'
+  matrices: Float64Array
+}
+
+export type Request = TreeRequest | DomainRequest
+
+// The buffers hold GPU data; see wasm/src/tree.rs and wasm/src/domain.rs.
+export interface TreeResult {
+  kind: 'tree'
+  // Milliseconds taken.
+  time: number
+  vertices: ArrayBuffer
+  edges: ArrayBuffer
+  // The label is 2 * (index of the matrix), plus 1 for its inverse.
+  generators: { label: number; length: number }[]
+  truncated: boolean
+}
+
+export interface DomainResult {
+  kind: 'domain'
+  time: number
+  steps: ArrayBuffer
+  points: ArrayBuffer
+  // Empty unless the domain is complete.
+  outline: ArrayBuffer
+  base: number[]
+  faceCount: number
+  // Whether a Dirichlet domain was found, so the group is discrete.
+  complete: boolean
+  // Whether the limit set is the whole sphere.
+  full: boolean
+}
+
+export function packMatrices(gens: CMat[]): Float64Array {
+  return Float64Array.from(gens.flatMap(m => m.flatMap(z => [z.re, z.im])))
+}
+
+// Runs requests in a worker, one at a time. A request made while another is
+// running replaces any that is still waiting, so during fast changes the results
+// keep coming and the last one is always for the latest request.
+export class CoreWorker<Q extends Request, R extends TreeResult | DomainResult> {
+  #worker = new Worker(new URL('./core.worker.ts', import.meta.url), { type: 'module' })
+  #busy = false
+  #waiting: Q | undefined
+
+  constructor(onresult: (result: R) => void) {
+    this.#worker.onmessage = ({ data }: MessageEvent<R>) => {
+      this.#busy = false
+      const next = this.#waiting
+      this.#waiting = undefined
+      if (next) this.request(next)
+      onresult(data)
+    }
+  }
+
+  request(request: Q) {
+    if (this.#busy) {
+      this.#waiting = request
+      return
+    }
+    this.#busy = true
+    this.#worker.postMessage(request)
+  }
+
+  dispose() {
+    this.#worker.terminate()
+  }
+}

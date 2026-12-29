@@ -1,0 +1,208 @@
+//! Breadth-first search of the Cayley graph.
+
+use crate::math::*;
+
+/// Matrices that agree to within this, up to sign, are the same element of PSL(2, ℂ).
+const MAT_EPSILON: f64 = 1e-6;
+/// Grid spacing in the ball for bucketing vertices. Matrix comparison decides
+/// equality, so this only sets bucket size.
+const CELL_SIZE: f64 = 1e-3;
+/// Generators with simple entries put many points exactly on half-cells. An
+/// irrational offset moves the cell boundaries off them.
+const CELL_OFFSET: f64 = std::f64::consts::SQRT_2;
+/// Points this close to a cell boundary (in cells) are looked up on both sides,
+/// so float noise can't hide a match.
+const CELL_MARGIN: f64 = 1e-4;
+const EMPTY: u32 = u32::MAX;
+const NO_GEN: u8 = u8::MAX;
+
+pub struct Generator {
+    pub m: M,
+    /// 2 * (index of the input matrix), plus 1 if this is its inverse.
+    pub label: u32,
+    /// Index of the generator equal to this one's inverse.
+    inverse: u8,
+    /// Hyperbolic length of this generator's edges.
+    pub length: f64,
+}
+
+/// Pairs each matrix with its inverse. An element equal to an earlier one (e.g.
+/// g⁻¹ for an involution g) would repeat its edges, so it is dropped, as is the
+/// identity.
+pub fn symmetric_generators(input: &[M]) -> Vec<Generator> {
+    let mut gens: Vec<Generator> = vec![];
+    for (k, g) in input.iter().enumerate() {
+        let Some(m) = g.normalized() else { continue };
+        for (i, m) in [m, m.inv()].into_iter().enumerate() {
+            if m.is_identity(MAT_EPSILON) || gens.iter().any(|h| h.m.same(&m, MAT_EPSILON)) {
+                continue;
+            }
+            let length = m.orbit_point().0.max(1.0).acosh();
+            gens.push(Generator { m, label: (2 * k + i) as u32, inverse: NO_GEN, length });
+        }
+    }
+    for i in 0..gens.len() {
+        let inv = gens[i].m.inv();
+        gens[i].inverse = gens.iter().position(|h| h.m.same(&inv, MAT_EPSILON)).map_or(NO_GEN, |j| j as u8);
+    }
+    gens
+}
+
+struct Vertex {
+    m: M,
+    ball: V3,
+    /// Longest edge reaching this vertex.
+    size: f64,
+    cell: u32,
+    /// Generator that first reached this vertex.
+    gen: u8,
+}
+
+/// Kept across builds so its memory is reused.
+#[derive(Default)]
+pub struct Tree {
+    pub gens: Vec<Generator>,
+    vertices: Vec<Vertex>,
+    /// Open-addressing hash table of vertex ids, keyed by cell.
+    table: Vec<u32>,
+    /// Per vertex: hyperboloid v (t follows from it), and word length.
+    pub gpu_vertices: Vec<[f32; 4]>,
+    /// Per edge: start vertex, and end vertex with the generator in the top 4 bits.
+    pub gpu_edges: Vec<[u32; 2]>,
+    /// Whether the search stopped early because it hit the vertex limit.
+    pub truncated: bool,
+}
+
+fn slot(cell: u32, len: usize) -> usize {
+    (cell.wrapping_mul(0x9e3779b1) >> (32 - len.trailing_zeros())) as usize
+}
+
+fn hash_cell(x: i32, y: i32, z: i32) -> u32 {
+    (x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663) ^ z.wrapping_mul(83492791)) as u32
+}
+
+impl Tree {
+    /// Finds the elements within `depth` generators of the identity. Elements
+    /// whose edges are all shorter than `min_size` in the ball are not expanded.
+    pub fn build(&mut self, input: &[M], depth: u32, min_size: f64, max_vertices: usize) {
+        self.gens = symmetric_generators(input);
+        self.vertices.clear();
+        self.gpu_vertices.clear();
+        self.gpu_edges.clear();
+        self.truncated = false;
+        if self.table.is_empty() {
+            self.table = vec![EMPTY; 1 << 12];
+        } else {
+            self.table.fill(EMPTY);
+        }
+
+        self.find_or_add(M::ID, 0);
+        self.vertices[0].size = 1.0;
+
+        // Ids are assigned in discovery order, so each level is a range of ids.
+        let mut level_start = 0;
+        for d in 0..depth {
+            let level_end = self.vertices.len();
+            for v in level_start..level_end {
+                let Vertex { m, ball, size, gen, .. } = self.vertices[v];
+                if size < min_size {
+                    continue;
+                }
+                if self.vertices.len() + self.gens.len() > max_vertices {
+                    self.truncated = true;
+                    return;
+                }
+                for gi in 0..self.gens.len() {
+                    // Stepping back to the parent would find it already expanded.
+                    if gen != NO_GEN && self.gens[gen as usize].inverse == gi as u8 {
+                        continue;
+                    }
+                    let n = self.vertices.len();
+                    let w = self.find_or_add(m.mul(&self.gens[gi].m), d + 1);
+                    if w <= v {
+                        // w was expanded before v and drew this edge then.
+                        continue;
+                    }
+                    let vertex = &mut self.vertices[w];
+                    let d = sub(vertex.ball, ball);
+                    // If w isn't new, a longer edge can still save it from pruning.
+                    vertex.size = vertex.size.max(dot(d, d).sqrt());
+                    if w == n {
+                        vertex.gen = gi as u8;
+                    }
+                    self.gpu_edges.push([v as u32, w as u32 | (gi as u32) << 28]);
+                }
+            }
+            level_start = level_end;
+            if level_start == self.vertices.len() {
+                break;
+            }
+        }
+    }
+
+    fn find_or_add(&mut self, m: M, depth: u32) -> usize {
+        let (t, v) = m.orbit_point();
+        let ball = scale(v, 1.0 / (t + 1.0));
+        let pos = ball.map(|x| x / CELL_SIZE + CELL_OFFSET);
+        let home = pos.map(|x| x.round() as i32);
+        // For each axis, the neighbouring cell if it is within the margin.
+        let near = pos.map(|x| {
+            let f = x - x.round();
+            if f > 0.5 - CELL_MARGIN { 1 } else if f < CELL_MARGIN - 0.5 { -1 } else { 0 }
+        });
+        // Entries grow with t, and float error grows with them.
+        let eps = MAT_EPSILON * t.sqrt().max(1.0);
+        for corner in 0..8 {
+            if (0..3).any(|i| corner >> i & 1 == 1 && near[i] == 0) {
+                continue;
+            }
+            let at = |i: usize| home[i].wrapping_add(if corner >> i & 1 == 1 { near[i] } else { 0 });
+            if let Some(id) = self.find(hash_cell(at(0), at(1), at(2)), &m, eps) {
+                return id;
+            }
+        }
+
+        let id = self.vertices.len();
+        let cell = hash_cell(home[0], home[1], home[2]);
+        self.vertices.push(Vertex { m, ball, size: 0.0, cell, gen: NO_GEN });
+        self.gpu_vertices.push([v[0] as f32, v[1] as f32, v[2] as f32, depth as f32]);
+        if 2 * self.vertices.len() > self.table.len() {
+            self.table = vec![EMPTY; 2 * self.table.len()];
+            for id in 0..=id {
+                self.insert(id);
+            }
+        } else {
+            self.insert(id);
+        }
+        id
+    }
+
+    fn find(&self, cell: u32, m: &M, eps: f64) -> Option<usize> {
+        let mask = self.table.len() - 1;
+        let mut s = slot(cell, self.table.len());
+        while self.table[s] != EMPTY {
+            let id = self.table[s] as usize;
+            let vertex = &self.vertices[id];
+            if vertex.cell == cell && vertex.m.same(m, eps) {
+                return Some(id);
+            }
+            s = (s + 1) & mask;
+        }
+        None
+    }
+
+    fn insert(&mut self, id: usize) {
+        let mask = self.table.len() - 1;
+        let mut s = slot(self.vertices[id].cell, self.table.len());
+        while self.table[s] != EMPTY {
+            s = (s + 1) & mask;
+        }
+        self.table[s] = id as u32;
+    }
+}
+
+impl Tree {
+    pub fn elements(&self) -> impl Iterator<Item = M> + '_ {
+        self.vertices.iter().map(|v| v.m)
+    }
+}

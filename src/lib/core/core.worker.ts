@@ -1,0 +1,63 @@
+import wasmUrl from './h3_core.wasm?url'
+import type { DomainResult, Request, TreeResult } from './core'
+
+// The exports of wasm/src/lib.rs.
+type Core = { memory: WebAssembly.Memory } & {
+  build_tree(count: number, depth: number, minSize: number, maxVertices: number): void
+  build_domain(count: number): void
+} & Record<
+  | 'input_ptr'
+  | 'vertices_ptr' | 'vertex_count' | 'edges_ptr' | 'edge_count' | 'generators_ptr' | 'generator_count' | 'tree_truncated'
+  | 'steps_ptr' | 'step_count' | 'face_count' | 'points_ptr' | 'point_count' | 'outline_ptr' | 'outline_count' | 'base_ptr' | 'domain_complete' | 'limit_set_full',
+  () => number
+>
+
+const core: Promise<Core> = fetch(wasmUrl)
+  .then(r => r.arrayBuffer())
+  .then(bytes => WebAssembly.instantiate(bytes))
+  .then(({ instance }) => instance.exports as unknown as Core)
+
+const STEP_BYTES = 64
+const RIM_BYTES = 64
+
+function run(core: Core, request: Request): TreeResult | DomainResult {
+  // Memory can move when it grows, so views are always made fresh.
+  const read = (ptr: number, bytes: number) => core.memory.buffer.slice(ptr, ptr + bytes) as ArrayBuffer
+
+  new Float64Array(core.memory.buffer, core.input_ptr(), request.matrices.length).set(request.matrices)
+  const count = request.matrices.length / 8
+  const start = performance.now()
+
+  if (request.kind === 'tree') {
+    core.build_tree(count, request.depth, request.minSize, request.maxVertices)
+    const time = performance.now() - start
+    const pairs = new Float32Array(read(core.generators_ptr(), 8 * core.generator_count()))
+    return {
+      kind: 'tree',
+      time,
+      vertices: read(core.vertices_ptr(), 16 * core.vertex_count()),
+      edges: read(core.edges_ptr(), 8 * core.edge_count()),
+      generators: Array.from({ length: pairs.length / 2 }, (_, i) => ({ label: pairs[2 * i], length: pairs[2 * i + 1] })),
+      truncated: !!core.tree_truncated(),
+    }
+  }
+
+  core.build_domain(count)
+  return {
+    kind: 'domain',
+    time: performance.now() - start,
+    steps: read(core.steps_ptr(), STEP_BYTES * core.step_count()),
+    points: read(core.points_ptr(), 16 * core.point_count()),
+    outline: read(core.outline_ptr(), RIM_BYTES * core.outline_count()),
+    base: Array.from(new Float32Array(read(core.base_ptr(), 32))),
+    faceCount: core.face_count(),
+    complete: !!core.domain_complete(),
+    full: !!core.limit_set_full(),
+  }
+}
+
+self.onmessage = async ({ data }: MessageEvent<Request>) => {
+  const result = run(await core, data)
+  const buffers = result.kind === 'tree' ? [result.vertices, result.edges] : [result.steps, result.points, result.outline]
+  self.postMessage(result, { transfer: buffers })
+}

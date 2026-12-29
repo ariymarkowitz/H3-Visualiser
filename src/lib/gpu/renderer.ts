@@ -1,0 +1,572 @@
+import { CoreWorker, packMatrices, type DomainRequest, type DomainResult, type TreeRequest, type TreeResult } from '../core/core'
+import { lorentz } from '../math/h3-math'
+import { mId, minv, mmul, mnormalize, type CMat, type Vec3 } from '../math/math'
+import { OrbitCamera, TAN_HALF_FOV } from './camera'
+import commonCode from './common.wgsl?raw'
+import domainCode from './domain.wgsl?raw'
+import cullCode from './cull.wgsl?raw'
+import limitCode from './limit.wgsl?raw'
+import sphereCode from './sphere.wgsl?raw'
+import treeCode from './tree.wgsl?raw'
+
+export type RGB = [number, number, number]
+
+export interface Look {
+  background: RGB
+  foreground: RGB
+  axes: RGB[]
+  // Colors of g₁, g₁⁻¹, g₂, g₂⁻¹ in the tree and in the limit set.
+  generators: RGB[]
+  letters: RGB[]
+  limitSet: 'off' | 'plain' | 'colored'
+  // Whether the tree shows through the limit set.
+  translucent: boolean
+  // The color to draw the Dirichlet domain in, if it is shown.
+  domain: RGB | undefined
+}
+
+export interface Status {
+  edges: number
+  truncated: boolean
+  faces: number
+  discrete: boolean
+  fullSphere: boolean
+}
+
+const SAMPLES = 4
+const DEPTH_FORMAT = 'depth24plus'
+const LIMIT_FORMAT = 'rgba8unorm'
+// Line segments per edge at each level of detail.
+const SEGMENTS = [1, 5, 24]
+const MIN_EDGE_SIZE = 0.005
+const MAX_VERTICES = 600_000
+
+// Aim for the time a frame takes on the GPU (ms) while something is moving. The
+// limit set is drawn at a lower resolution if needed to stay near it.
+const SLOW_FRAME = 15
+const FAST_FRAME = 10
+const MIN_SCALE = 0.35
+// How long to wait after the last movement before drawing at full resolution.
+const SETTLE_MS = 120
+
+const FRAME_FLOATS = 76
+const LIMIT_FLOATS = 36
+const DOMAIN_FLOATS = 20
+// Steps from the centre of a face of the domain to its outline.
+const DOMAIN_RINGS = 12
+const DOMAIN_OPACITY = 0.13
+
+export class Renderer {
+  camera: OrbitCamera
+  onstatus: ((status: Status) => void) | undefined
+
+  #device: GPUDevice
+  #canvas: HTMLCanvasElement
+  #context: GPUCanvasContext
+  #density = 1
+
+  #frameUniform: GPUBuffer
+  #limitUniform: GPUBuffer
+  #axesUniform: GPUBuffer
+  #domainUniform: GPUBuffer
+  #lookUniforms: { back: GPUBuffer; front: GPUBuffer }
+  #draws: GPUBuffer
+  #sampler: GPUSampler
+
+  #cullLayout: GPUBindGroupLayout
+  #cullEdges: GPUComputePipeline
+  #cullNodes: GPUComputePipeline
+  #edgePipelines: GPURenderPipeline[]
+  #nodePipeline: GPURenderPipeline
+  #axisPipeline: GPURenderPipeline
+  #limitPipeline: GPURenderPipeline
+  #domainLayout: GPUBindGroupLayout
+  #domainPipelines: { lines: GPURenderPipeline; faces: GPURenderPipeline[] }
+  #spherePipeline: GPURenderPipeline
+
+  #tree: { edges: number; vertices: number; generators: TreeResult['generators']; truncated: boolean } | undefined
+  #treeBuffers: { vertices: GPUBuffer; edges: GPUBuffer; visible: GPUBuffer[] } | undefined
+  #treeBindings: { cull: GPUBindGroup; draw: GPUBindGroup[] } | undefined
+  #domain: DomainResult | undefined
+  #limitBindings: GPUBindGroup | undefined
+  #outlineBindings: GPUBindGroup | undefined
+  // Remade for each domain.
+  #domainBuffers: GPUBuffer[] = []
+  #axisBindings: { frame: GPUBindGroup; axes: GPUBindGroup }
+  #targets:
+    | { color: GPUTexture; depth: GPUTexture; front: GPUTexture; back: GPUTexture; sides: { back: GPUBindGroup; front: GPUBindGroup }; scale: number }
+    | undefined
+
+  #treeWorker = new CoreWorker<TreeRequest, TreeResult>(r => this.#setTree(r))
+  #domainWorker = new CoreWorker<DomainRequest, DomainResult>(r => this.#setDomain(r))
+
+  #look: Look | undefined
+  #transform: CMat = mId()
+  #dirty = true
+  #scale = 1
+  // Running average.
+  #frameTime = (SLOW_FRAME + FAST_FRAME) / 2
+  #drawnScale = 1
+  #lastMotion = 0
+  #lastFrame = 0
+  #inFlight = 0
+  #disposed = false
+
+  static async create(canvas: HTMLCanvasElement): Promise<Renderer> {
+    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })
+    if (!adapter) throw new Error('This browser or device does not support WebGPU.')
+    const device = await adapter.requestDevice()
+    return new Renderer(device, canvas)
+  }
+
+  constructor(device: GPUDevice, canvas: HTMLCanvasElement) {
+    this.#device = device
+    this.#canvas = canvas
+    this.#context = canvas.getContext('webgpu')!
+    const format = navigator.gpu.getPreferredCanvasFormat()
+    this.#context.configure({ device, format, alphaMode: 'opaque' })
+    this.camera = new OrbitCamera(canvas, () => this.invalidate())
+
+    const uniform = (floats: number) =>
+      device.createBuffer({ size: 4 * floats, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    this.#frameUniform = uniform(FRAME_FLOATS)
+    this.#limitUniform = uniform(LIMIT_FLOATS)
+    this.#axesUniform = uniform(12)
+    this.#domainUniform = uniform(DOMAIN_FLOATS)
+    this.#lookUniforms = { back: uniform(4), front: uniform(4) }
+    this.#draws = device.createBuffer({
+      size: 4 * 4 * (SEGMENTS.length + 1),
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+    })
+    this.#sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
+
+    const module = (code: string) => device.createShaderModule({ code: commonCode + code })
+    const cull = module(cullCode)
+    const tree = module(treeCode)
+    const limit = module(limitCode)
+    const sphere = module(sphereCode)
+    const domain = module(domainCode)
+
+    // Explicit, as each entry point uses only some of the buffers.
+    this.#cullLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        ...[1, 2].map(binding => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' as const } })),
+        ...[3, 4, 5, 6, 7].map(binding => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' as const } })),
+      ],
+    })
+    const cullPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#cullLayout] })
+    const compute = (entryPoint: string) =>
+      device.createComputePipeline({ layout: cullPipelineLayout, compute: { module: cull, entryPoint } })
+    this.#cullEdges = compute('cullEdges')
+    this.#cullNodes = compute('cullNodes')
+
+    const treePipeline = (vertex: string, fragment: string, segments = 1, soft = true) =>
+      device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module: tree, entryPoint: vertex, constants: vertex === 'edgeVertex' ? { SEGMENTS: segments } : {} },
+        fragment: { module: tree, entryPoint: fragment, targets: [{ format }] },
+        primitive: { topology: 'triangle-strip' },
+        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
+        multisample: { count: SAMPLES, alphaToCoverageEnabled: soft },
+      })
+    this.#edgePipelines = SEGMENTS.map(n => treePipeline('edgeVertex', 'edgeFragment', n))
+    this.#nodePipeline = treePipeline('nodeVertex', 'nodeFragment')
+    this.#axisPipeline = treePipeline('axisVertex', 'axisFragment', 1, false)
+
+    this.#limitPipeline = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: limit, entryPoint: 'vertex' },
+      fragment: { module: limit, entryPoint: 'fragment', targets: [{ format: LIMIT_FORMAT }, { format: LIMIT_FORMAT }] },
+    })
+    const over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
+    this.#spherePipeline = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: sphere, entryPoint: 'vertex' },
+      fragment: { module: sphere, entryPoint: 'fragment', targets: [{ format, blend: { color: over, alpha: over } }] },
+      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'always' },
+      multisample: { count: SAMPLES },
+    })
+
+    this.#domainLayout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      ],
+    })
+    const domainPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#domainLayout] })
+    const face = (cullMode: GPUCullMode) =>
+      device.createRenderPipeline({
+        layout: domainPipelineLayout,
+        vertex: { module: domain, entryPoint: 'faceVertex', constants: { RINGS: DOMAIN_RINGS } },
+        fragment: { module: domain, entryPoint: 'faceFragment', targets: [{ format, blend: { color: over, alpha: over } }] },
+        primitive: { topology: 'triangle-strip', frontFace: 'cw', cullMode },
+        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'less' },
+        multisample: { count: SAMPLES },
+      })
+    this.#domainPipelines = {
+      lines: device.createRenderPipeline({
+        layout: domainPipelineLayout,
+        vertex: { module: domain, entryPoint: 'lineVertex' },
+        fragment: { module: domain, entryPoint: 'lineFragment', targets: [{ format }] },
+        primitive: { topology: 'triangle-strip' },
+        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
+        multisample: { count: SAMPLES },
+      }),
+      // The far faces, then the near ones, so they blend in the right order.
+      faces: [face('front'), face('back')],
+    }
+
+    this.#axisBindings = {
+      frame: this.#bind(this.#axisPipeline, 0, { 0: this.#frameUniform }),
+      axes: this.#bind(this.#axisPipeline, 1, { 0: this.#axesUniform }),
+    }
+  }
+
+  // Shows the group generated by gens, to the given depth.
+  setGroup(gens: CMat[], depth: number) {
+    const matrices = packMatrices(gens)
+    this.#domainWorker.request({ kind: 'domain', matrices })
+    this.#treeWorker.request({ kind: 'tree', matrices, depth, minSize: MIN_EDGE_SIZE, maxVertices: MAX_VERTICES })
+  }
+
+  // Moves everything by an isometry. This costs nothing beyond drawing a frame.
+  setTransform(m: CMat) {
+    this.#transform = mnormalize(m)
+    this.invalidate()
+  }
+
+  setLook(look: Look) {
+    this.#look = look
+    this.#device.queue.writeBuffer(this.#axesUniform, 0, new Float32Array(look.axes.flatMap(c => [...c, 1])))
+    this.invalidate()
+  }
+
+  // Sets the canvas size in device pixels.
+  resize(width: number, height: number, density: number) {
+    if (width === 0 || height === 0) return
+    this.#canvas.width = width
+    this.#canvas.height = height
+    this.#density = density
+    this.#destroyTargets()
+    this.invalidate()
+  }
+
+  invalidate() {
+    this.#dirty = true
+  }
+
+  // Draws a frame if anything has changed. Call once per animation frame.
+  frame(time: number) {
+    const dt = time - this.#lastFrame
+    this.#lastFrame = time
+    this.camera.update(dt)
+    // If the GPU is behind, let it catch up rather than queueing frames.
+    if (this.#inFlight > 1 || !this.#look) return
+    if (this.#dirty) {
+      this.#dirty = false
+      this.#lastMotion = time
+      this.#draw(this.#scale)
+    } else if (this.#drawnScale < 1 && time - this.#lastMotion > SETTLE_MS) {
+      this.#draw(1)
+    }
+  }
+
+  dispose() {
+    this.#disposed = true
+    this.camera.dispose()
+    this.#treeWorker.dispose()
+    this.#domainWorker.dispose()
+    this.#device.destroy()
+  }
+
+  #bind(pipeline: GPURenderPipeline, group: number, resources: Record<number, GPUBindingResource>): GPUBindGroup {
+    return this.#device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(group),
+      entries: Object.entries(resources).map(([binding, resource]) => ({ binding: +binding, resource })),
+    })
+  }
+
+  #storage(bytes: number): GPUBuffer {
+    return this.#device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  }
+
+  #setTree(result: TreeResult) {
+    const edges = result.edges.byteLength / 8
+    const vertices = result.vertices.byteLength / 16
+    this.#tree = { edges, vertices, generators: result.generators, truncated: result.truncated }
+    this.#treeBindings = undefined
+    if (edges > 0) this.#uploadTree(result, edges, vertices)
+    this.#reportStatus()
+    this.invalidate()
+  }
+
+  #uploadTree(result: TreeResult, edges: number, vertices: number) {
+    let buffers = this.#treeBuffers
+    if (!buffers || buffers.edges.size < 8 * edges || buffers.vertices.size < 16 * vertices) {
+      for (const b of buffers ? [buffers.edges, buffers.vertices, ...buffers.visible] : []) b.destroy()
+      // Room to grow, so changing the group rarely reallocates.
+      const [e, v] = [edges, vertices].map(n => Math.max(1 << 14, Math.ceil(1.5 * n)))
+      buffers = this.#treeBuffers = {
+        vertices: this.#storage(16 * v),
+        edges: this.#storage(8 * e),
+        visible: [...SEGMENTS.map(() => this.#storage(4 * e)), this.#storage(4 * v)],
+      }
+    }
+    this.#device.queue.writeBuffer(buffers.vertices, 0, result.vertices)
+    this.#device.queue.writeBuffer(buffers.edges, 0, result.edges)
+
+    const frame = { buffer: this.#frameUniform }
+    // Bound at their used size, which the shader reads as the array length.
+    const vertexData = { buffer: buffers.vertices, size: 16 * vertices }
+    const edgeData = { buffer: buffers.edges, size: 8 * edges }
+    const [coarse, medium, fine, nodes] = buffers.visible.map(buffer => ({ buffer }))
+    this.#treeBindings = {
+      cull: this.#device.createBindGroup({
+        layout: this.#cullLayout,
+        entries: [frame, vertexData, edgeData, { buffer: this.#draws }, coarse, medium, fine, nodes].map((resource, binding) => ({
+          binding,
+          resource,
+        })),
+      }),
+      draw: [
+        ...this.#edgePipelines.map((p, i) => this.#bind(p, 0, { 0: frame, 1: vertexData, 2: edgeData, 3: { buffer: buffers.visible[i] } })),
+        this.#bind(this.#nodePipeline, 0, { 0: frame, 1: vertexData, 3: nodes }),
+      ],
+    }
+  }
+
+  #setDomain(result: DomainResult) {
+    this.#domain = result
+    for (const b of this.#domainBuffers) b.destroy()
+    // A binding can't be empty, so there is room for at least one of each.
+    this.#domainBuffers = [result.steps, result.points, result.outline].map(data => {
+      const buffer = this.#storage(Math.max(data.byteLength, 64))
+      this.#device.queue.writeBuffer(buffer, 0, data)
+      return buffer
+    })
+    const [steps, points, outline] = this.#domainBuffers
+    this.#limitBindings = this.#bind(this.#limitPipeline, 0, {
+      0: this.#frameUniform,
+      1: this.#limitUniform,
+      2: steps,
+      3: points,
+    })
+    this.#outlineBindings = this.#device.createBindGroup({
+      layout: this.#domainLayout,
+      entries: [this.#frameUniform, this.#domainUniform, outline].map((buffer, binding) => ({ binding, resource: { buffer } })),
+    })
+    this.#reportStatus()
+    this.invalidate()
+  }
+
+  #reportStatus() {
+    if (!this.#tree || !this.#domain) return
+    this.onstatus?.({
+      edges: this.#tree.edges,
+      truncated: this.#tree.truncated,
+      faces: this.#domain.faceCount,
+      discrete: this.#domain.complete,
+      fullSphere: this.#domain.full,
+    })
+  }
+
+  #destroyTargets() {
+    const t = this.#targets
+    for (const texture of t ? [t.color, t.depth, t.front, t.back] : []) texture.destroy()
+    this.#targets = undefined
+  }
+
+  // The textures drawn to, with the limit set's at `scale` times the canvas size.
+  #getTargets(scale: number) {
+    if (this.#targets?.scale === scale) return this.#targets
+    this.#destroyTargets()
+    const { width, height } = this.#canvas
+    const texture = (format: GPUTextureFormat, usage: number, scale: number, sampleCount: number) =>
+      this.#device.createTexture({
+        size: [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))],
+        format,
+        sampleCount,
+        usage: usage | GPUTextureUsage.RENDER_ATTACHMENT,
+      })
+    const [front, back] = [0, 1].map(() => texture(LIMIT_FORMAT, GPUTextureUsage.TEXTURE_BINDING, scale, 1))
+    const side = (view: GPUTexture, look: GPUBuffer) =>
+      this.#bind(this.#spherePipeline, 0, { 0: this.#frameUniform, 1: view.createView(), 2: this.#sampler, 3: look })
+    return (this.#targets = {
+      color: texture(navigator.gpu.getPreferredCanvasFormat(), 0, 1, SAMPLES),
+      depth: texture(DEPTH_FORMAT, 0, 1, SAMPLES),
+      front,
+      back,
+      sides: { back: side(back, this.#lookUniforms.back), front: side(front, this.#lookUniforms.front) },
+      scale,
+    })
+  }
+
+  #writeUniforms(look: Look, scale: number) {
+    const queue = this.#device.queue
+    const { width, height } = this.#canvas
+    const { right, up, forward, position, distance, height: above } = this.camera
+    const pixel = (2 * TAN_HALF_FOV) / height
+
+    const f = new Float32Array(FRAME_FLOATS)
+    const set = (at: number, v: Vec3 | RGB, w: number) => f.set(Array.isArray(v) ? [...v, w] : [v.x, v.y, v.z, w], at)
+    f.set(viewProjection(right, up, forward, distance, width / height, above), 0)
+    f.set(lorentz(this.#transform), 16)
+    set(32, position, pixel)
+    set(36, right, above * (2 + above))
+    set(40, up, this.#density)
+    set(44, forward, distance)
+    set(48, look.background, 0.7)
+    set(52, look.foreground, 0.013)
+    f.set([width, height], 56)
+    this.#tree?.generators.forEach((g, i) => set(60 + 4 * i, look.generators[g.label] ?? look.foreground, g.length))
+    queue.writeBuffer(this.#frameUniform, 0, f)
+
+    const domain = this.#domain
+    if (!domain) return
+    const l = new Float32Array(LIMIT_FLOATS)
+    const u = new Uint32Array(l.buffer)
+    const b = domain.base
+    const base = [0, 2, 4, 6].map(i => ({ re: b[i], im: b[i + 1] })) as CMat
+    const toDomain = mmul(this.#transform, base)
+    l.set(minv(toDomain).flatMap(z => [z.re, z.im]), 0)
+    for (let i = 0; i < 4; i++) l.set(look.letters[i] ?? look.foreground, 8 + 4 * i)
+    const pointCount = domain.points.byteLength / 16
+    u[24] = domain.steps.byteLength / 64
+    u[25] = domain.faceCount
+    u[26] = look.limitSet === 'off' ? 0 : pointCount
+    u[27] = look.limitSet === 'colored' ? 1 : 0
+    l[28] = scale
+    // One or two limit points would be easy to miss at the usual width.
+    l[29] = pointCount <= 2 ? 3 : 1
+    l[30] = 0.35
+    u[31] = domain.full ? 1 : 0
+    u[32] = domain.complete ? 96 : 24
+    queue.writeBuffer(this.#limitUniform, 0, l)
+
+    if (look.domain) {
+      queue.writeBuffer(this.#domainUniform, 0, new Float32Array([...lorentz(toDomain), ...look.domain, DOMAIN_OPACITY]))
+    }
+
+    // A limit set covering the whole sphere has no gaps to see the tree through,
+    // so it is made fainter.
+    const [back, front] = !look.translucent ? [1, 1] : domain.full ? [0.5, 0.15] : [0.6, 0.4]
+    queue.writeBuffer(this.#lookUniforms.back, 0, new Float32Array([back, 0]))
+    queue.writeBuffer(this.#lookUniforms.front, 0, new Float32Array([front, 1]))
+  }
+
+  #draw(scale: number) {
+    const look = this.#look!
+    const device = this.#device
+    const targets = this.#getTargets(scale)
+    this.#drawnScale = scale
+    this.#writeUniforms(look, scale)
+    const encoder = device.createCommandEncoder()
+
+    const tree = this.#treeBindings
+    if (tree && this.#tree) {
+      const draws = [...SEGMENTS.map(n => 2 * (n + 1)), 4].flatMap(count => [count, 0, 0, 0])
+      device.queue.writeBuffer(this.#draws, 0, new Uint32Array(draws))
+      const pass = encoder.beginComputePass()
+      pass.setBindGroup(0, tree.cull)
+      pass.setPipeline(this.#cullEdges)
+      pass.dispatchWorkgroups(Math.ceil(this.#tree.edges / 64))
+      pass.setPipeline(this.#cullNodes)
+      pass.dispatchWorkgroups(Math.ceil(this.#tree.vertices / 64))
+      pass.end()
+    }
+
+    const limitPass = encoder.beginRenderPass({
+      colorAttachments: [targets.front, targets.back].map(t => ({
+        view: t.createView(),
+        loadOp: 'clear' as const,
+        storeOp: 'store' as const,
+      })),
+    })
+    if (this.#limitBindings && look.limitSet !== 'off') {
+      limitPass.setPipeline(this.#limitPipeline)
+      limitPass.setBindGroup(0, this.#limitBindings)
+      limitPass.draw(3)
+    }
+    limitPass.end()
+
+    const [r, g, b] = look.background
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{
+        view: targets.color.createView(),
+        resolveTarget: this.#context.getCurrentTexture().createView(),
+        clearValue: { r, g, b, a: 1 },
+        loadOp: 'clear',
+        storeOp: 'discard',
+      }],
+      depthStencilAttachment: {
+        view: targets.depth.createView(),
+        depthClearValue: 1,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'discard',
+      },
+    })
+    pass.setPipeline(this.#spherePipeline)
+    pass.setBindGroup(0, targets.sides.back)
+    pass.draw(3)
+    pass.setPipeline(this.#axisPipeline)
+    pass.setBindGroup(0, this.#axisBindings.frame)
+    pass.setBindGroup(1, this.#axisBindings.axes)
+    pass.draw(4, 3)
+    if (tree) {
+      for (const [i, pipeline] of [...this.#edgePipelines, this.#nodePipeline].entries()) {
+        pass.setPipeline(pipeline)
+        pass.setBindGroup(0, tree.draw[i])
+        pass.drawIndirect(this.#draws, 16 * i)
+      }
+    }
+    const pieces = (this.#domain?.outline.byteLength ?? 0) / 64
+    if (look.domain && this.#outlineBindings && pieces > 0) {
+      pass.setBindGroup(0, this.#outlineBindings)
+      pass.setPipeline(this.#domainPipelines.lines)
+      pass.draw(4, pieces)
+      for (const pipeline of this.#domainPipelines.faces) {
+        pass.setPipeline(pipeline)
+        pass.draw(2 * (DOMAIN_RINGS + 1), pieces)
+      }
+    }
+    pass.setPipeline(this.#spherePipeline)
+    pass.setBindGroup(0, targets.sides.front)
+    pass.draw(3)
+    pass.end()
+
+    const start = performance.now()
+    device.queue.submit([encoder.finish()])
+    this.#inFlight++
+    device.queue.onSubmittedWorkDone().then(() => {
+      this.#inFlight--
+      if (!this.#disposed && scale === this.#scale) this.#adapt(performance.now() - start)
+    })
+  }
+
+  #adapt(time: number) {
+    const average = (this.#frameTime = 0.85 * this.#frameTime + 0.15 * time)
+    // Steps of a fixed ratio, so textures aren't remade for every small change.
+    let scale = this.#scale
+    if (average > SLOW_FRAME) scale = Math.max(MIN_SCALE, scale * 0.8)
+    else if (average < FAST_FRAME) scale = Math.min(1, scale * 1.25)
+    if (scale === this.#scale) return
+    this.#scale = scale
+    // Starting between the two limits, so it takes several frames to change again.
+    this.#frameTime = (SLOW_FRAME + FAST_FRAME) / 2
+  }
+}
+
+// Column-major, with depth from 0 to 1.
+function viewProjection(right: Vec3, up: Vec3, forward: Vec3, distance: number, aspect: number, above: number): number[] {
+  const near = 0.5 * above
+  const far = distance + 1.1
+  const k = far / (far - near)
+  const [sx, sy] = [1 / (TAN_HALF_FOV * aspect), 1 / TAN_HALF_FOV]
+  // The eye is at -distance * forward, so only depth has an offset.
+  return [
+    ...(['x', 'y', 'z'] as const).flatMap(i => [sx * right[i], sy * up[i], k * forward[i], forward[i]]),
+    0, 0, k * (distance - near), distance,
+  ]
+}

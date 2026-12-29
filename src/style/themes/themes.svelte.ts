@@ -15,6 +15,9 @@ export interface Theme {
   canvas: {
     foreground: string
     isometryColors: string[][]
+    // For the parts of the limit set each isometry and its inverse map onto.
+    limitSetColors: string[][]
+    domainColor: string
     axisColors: string[]
   }
 }
@@ -36,6 +39,7 @@ const cssVars: Record<string, (t: Theme) => string> = {
   '--ui-border': t => t.ui.border,
   '--ui-focusBorder': t => t.ui.focusBorder,
   '--ui-thickBorder': t => t.ui.thickBorder,
+  '--domain': t => t.canvas.domainColor,
   '--isometry-1': t => t.canvas.isometryColors[0][0],
   '--isometry-2': t => t.canvas.isometryColors[1][0],
 }

@@ -15,6 +15,8 @@ export default {
       ['#ff0000', '#cc0000'],
       ['#0000ff', '#0000cc']
     ],
+    limitSetColors: [['#e00000', '#f08a00'], ['#1440ff', '#00a39a']],
+    domainColor: '#7b3fc4',
     axisColors: ['#ff9999', '#66ff66', '#9999ff']
   }
 }
