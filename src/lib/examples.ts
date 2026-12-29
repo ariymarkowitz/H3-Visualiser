@@ -62,6 +62,20 @@ export const examples: Example[] = [
     [c(1), c(1), c(0), c(1)],
     [c(1), c(0), c(0.5, -s3), c(1)],
   ]),
+  // The commutator subgroup of the figure-eight knot group: the group of a fibre of
+  // the knot complement, a punctured torus. It is doubly degenerate, so geometrically
+  // infinite, and its limit set is the whole sphere.
+  example('Figure-eight knot fibre', 12, [
+    [c(0.5, s3), c(1), c(-0.5, s3), c(1)],
+    [c(1), c(1), c(-0.5, s3), c(0.5, s3)],
+  ]),
+  // A punctured torus group on the boundary of Maskit's slice, at the point for the
+  // golden ratio (to 10 decimal places). It is geometrically infinite: one end is
+  // degenerate, and the other is a thrice-punctured sphere.
+  example('Singly degenerate group', 16, [
+    [c(1.6168866453, -0.7056734968), c(0, -1), c(0, -1), c(0)],
+    [c(1), c(2), c(0), c(1)],
+  ]),
   // Commuting parabolics: the orbit lies on a horosphere.
   example('Parabolic ℤ²', 10, [
     [c(1), c(1), c(0), c(1)],
