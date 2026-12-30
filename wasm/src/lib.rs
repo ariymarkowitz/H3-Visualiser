@@ -25,7 +25,6 @@ pub mod signs;
 pub mod simplify;
 pub mod sky;
 pub mod tree;
-pub mod twist;
 pub mod walk;
 pub mod word;
 
@@ -243,16 +242,15 @@ pub extern "C" fn build_domain(count: usize, inside: bool) {
     })
 }
 
-/// Finds the way through an action: 0 to pinch, 1 to simplify, 2 to go to a geometrically infinite group, or
-/// 3 or 4 to twist along that generator. The path is empty if there is nothing to do.
+/// Finds the way through an action: 0 to pinch, 1 to simplify, or 2 to go to a geometrically infinite
+/// group. The path is empty if there is nothing to do.
 #[no_mangle]
 pub extern "C" fn build_path(count: usize, action: usize) {
     with(|s| {
         let action = match action {
             0 => Action::Pinch,
             1 => Action::Simplify,
-            2 => Action::Drop,
-            k => Action::Twist(k - 3),
+            _ => Action::Drop,
         };
         let path = actions::run(action, &matrices(s, count));
         s.path = path.iter().flatten().flat_map(|m| m.0).flat_map(|z| [z.re, z.im]).collect();

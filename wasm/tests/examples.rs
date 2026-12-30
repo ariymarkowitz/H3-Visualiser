@@ -1470,43 +1470,6 @@ fn pinching() {
     }
 }
 
-/// Twisting comes back to the same group, and it has a domain nearly all the way.
-#[test]
-fn twisting() {
-    let turn = m([((PI / 3.0).cos(), (PI / 3.0).sin()), r(0.), r(0.), ((PI / 3.0).cos(), -(PI / 3.0).sin())]);
-    let lox = m([(3., 2.), r(-14.), r(1.), (-3., 2.)]);
-    // Whether each of them can be done.
-    let cases: Vec<(&str, Vec<M>, [bool; 2])> = vec![
-        ("schottky", schottky().to_vec(), [true, true]),
-        ("schottky, real", vec![m([r(2.), r(3.), r(1.), r(2.)]), m([r(5.), r(24.), r(1.), r(5.)])], [true, true]),
-        ("torus", torus().to_vec(), [true, true]),
-        ("quasifuchsian", grandma(c(1.87, 0.1), c(1.87, -0.1)).to_vec(), [true, true]),
-        ("quasifuchsian 2", grandma(c(2.2, 0.0), c(2.4, 0.3)).to_vec(), [true, true]),
-        ("cusped", grandma(c(2., 0.), c(2.2, 0.3)).to_vec(), [true, false]),
-        ("order 3", vec![turn, lox], [true, true]),
-        ("sanov", sanov().to_vec(), [false, false]),
-        ("gasket", gasket().to_vec(), [false, false]),
-        ("figure eight", figure_eight().to_vec(), [false, false]),
-        ("parabolic", parabolic().to_vec(), [false, false]),
-        ("one", vec![lox], [false, false]),
-    ];
-    std::thread::scope(|s| {
-        for (name, g, works) in &cases {
-            for k in 0..2 {
-                s.spawn(move || {
-                    let path = run(Action::Twist(k), g);
-                    assert_eq!(!path.is_empty(), works[k], "{name} along {k}");
-                    let missing = path.iter().step_by(7).filter(|g| !Domain::build(g).complete).count();
-                    assert!(missing <= 8, "{name} has no domain {missing} times");
-                    if let Some(end) = path.last() {
-                        assert!(end[k].same(&g[k], 1e-12) && end[1 - k].same(&g[1 - k].mul(&g[k]), 1e-12), "{name} ends somewhere else");
-                    }
-                });
-            }
-        }
-    });
-}
-
 /// Scrambled generators come back about as short as they were, and generate the same group. This is if rounding
 /// error doesn't hide what the group is already.
 #[test]

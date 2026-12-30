@@ -12,8 +12,6 @@ const FAILED: Record<Action, string> = {
   pinch: 'No tubes to pinch',
   simplify: 'Already as short as possible',
   drop: 'Can’t get to one from here',
-  'twist 1': 'Can’t twist along that',
-  'twist 2': 'Can’t twist along that',
 }
 
 const same = (a: CMat[], b: CMat[]) => a.length === b.length && a.every((m, i) => m.every((z, j) => cequal(z, b[i][j])))
