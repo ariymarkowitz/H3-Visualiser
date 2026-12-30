@@ -1,6 +1,6 @@
 //! Checks on the app's example groups, whose limit sets are known.
 
-use h3_core::{discrete::{find_proof_in_words, Proof}, domain::*, guess::{degenerate_ends, Guess}, math::*, tree::Tree, walk::{limits, Limits}};
+use h3_core::{discrete::{find_proof_in_words, product, Proof}, domain::*, guess::{degenerate_ends, Guess}, math::*, tree::Tree, walk::{limits, Limits}};
 use std::{f64::consts::PI, time::Instant};
 
 fn m(e: [(f64, f64); 4]) -> M {
@@ -502,23 +502,89 @@ impl Double {
     }
 }
 
+type Precise = [[Double; 2]; 4];
+
+fn precise(m: &M) -> Precise {
+    m.0.map(|z| [Double(z.re, 0.0), Double(z.im, 0.0)])
+}
+fn precise_mul(a: Precise, b: Precise) -> Precise {
+    let add = |a: [Double; 2], b: [Double; 2]| [a[0].add(b[0]), a[1].add(b[1])];
+    let times = |a: [Double; 2], b: [Double; 2]| {
+        [a[0].mul(b[0]).add(a[1].mul(b[1]).neg()), a[0].mul(b[1]).add(a[1].mul(b[0]))]
+    };
+    [(0, 0), (0, 1), (2, 0), (2, 1)].map(|(i, j)| add(times(a[i], b[j]), times(a[i + 1], b[j + 2])))
+}
+fn precise_inv(m: Precise) -> Precise {
+    let neg = |a: [Double; 2]| a.map(Double::neg);
+    [m[3], neg(m[1]), neg(m[2]), m[0]]
+}
+
 /// Applies random Nielsen moves, which change the generators but not the group. The
 /// entries can grow on the way and then cancel, so without the extra digits the result
 /// could generate another group.
 fn scramble(g: &[M; 2], moves: usize, seed: &mut u64) -> [M; 2] {
-    type Z = [Double; 2];
-    let add = |a: Z, b: Z| [a[0].add(b[0]), a[1].add(b[1])];
-    let times = |a: Z, b: Z| [a[0].mul(b[0]).add(a[1].mul(b[1]).neg()), a[0].mul(b[1]).add(a[1].mul(b[0]))];
-    let neg = |a: Z| a.map(Double::neg);
-    let mul = |a: [Z; 4], b: [Z; 4]| [(0, 0), (0, 1), (2, 0), (2, 1)].map(|(i, j)| add(times(a[i], b[j]), times(a[i + 1], b[j + 2])));
-    let mut g = g.map(|m| m.normalized().unwrap().0.map(|z| [Double(z.re, 0.0), Double(z.im, 0.0)]));
+    let mut g = g.map(|m| precise(&m.normalized().unwrap()));
     for _ in 0..moves {
         let i = (random(seed) < 0.0) as usize;
         let s = g[1 - i];
-        let s = if random(seed) < 0.0 { [s[3], neg(s[1]), neg(s[2]), s[0]] } else { s };
-        g[i] = if random(seed) < 0.0 { mul(g[i], s) } else { mul(s, g[i]) };
+        let s = if random(seed) < 0.0 { precise_inv(s) } else { s };
+        g[i] = if random(seed) < 0.0 { precise_mul(g[i], s) } else { precise_mul(s, g[i]) };
     }
     g.map(|m| M(m.map(|z| c(z[0].0, z[1].0))))
+}
+
+/// The bound on the error in the product of a word has to hold, but not be far above it.
+#[test]
+fn word_errors_are_bounded() {
+    let mut seed = 88172645463325252;
+    let (mut most, mut checked, mut ratios) = (0.0f64, 0, vec![]);
+    let edge = [m([(1.63, -0.86), (0., -1.), (0., -1.), r(0.)]), m([r(1.), r(2.), r(0.), r(1.)])];
+    for g in [edge, schottky(), figure_eight(), gasket(), grandma(c(1.9, 0.4), c(1.6, 0.3))] {
+        let g = g.map(|m| m.normalized().unwrap());
+        let letters = [g[0], g[0].inv(), g[1], g[1].inv()];
+        for _ in 0..1500 {
+            // Going back over the letters now and then, so that the product isn't always long.
+            let half: Vec<u8> = (0..1 + (20.0 * (random(&mut seed) + 1.0)) as usize).map(|_| (2.0 * (random(&mut seed) + 1.0)) as u8).collect();
+            let mut word = half.clone();
+            word.push((2.0 * (random(&mut seed) + 1.0)) as u8);
+            word.extend(half.iter().rev().map(|x| x ^ 1));
+            let found = product(&letters, &word);
+            if !found.err.is_finite() {
+                continue;
+            }
+            let exact = word.iter().fold(precise(&M::ID), |p, &x| precise_mul(p, precise(&letters[x as usize])));
+            let error = (0..4).map(|i| {
+                let [re, im] = exact[i];
+                let z = found.m.0[i];
+                ((z.re - re.0) - re.1).powi(2) + ((z.im - im.0) - im.1).powi(2)
+            }).sum::<f64>().sqrt();
+            assert!(error <= found.err, "{word:?}: {error:e} but at most {:e}", found.err);
+            most = most.max(error / found.err);
+            ratios.push(found.err / error.max(1e-300));
+            checked += 1;
+        }
+    }
+    ratios.sort_by(f64::total_cmp);
+    println!("word errors: {checked} words, at most {most:.2} of the bound, which is {:.0} times too big in the middle", ratios[checked / 2]);
+    assert!(checked > 3000);
+}
+
+/// Dragging an entry across the edge of the discrete groups. Close to it on the other side
+/// the groups should be proved not discrete, not left as unknown.
+#[test]
+fn crossing_the_edge() {
+    let g = |x: f64, y: f64| [m([(x, y), (0., -1.), (0., -1.), r(0.)]), m([r(1.), r(2.), r(0.), r(1.)])];
+    assert_eq!(Domain::build(&g(1.63, -0.86)).proof, Some(Proof::Jorgensen));
+    let along: Vec<(f64, f64)> =
+        (0..200).map(|k| (1.62 + 2e-4 * k as f64, 1.38)).chain((0..350).map(|k| (1.653, 1.4 - 8e-3 * k as f64))).collect();
+    let [mut complete, mut proved, mut neither] = [0; 3];
+    for &(x, y) in &along {
+        let d = Domain::build(&g(x, y));
+        *if d.complete { &mut complete } else if d.proof.is_some() { &mut proved } else { &mut neither } += 1;
+        assert!(d.complete || d.proof.is_some() || d.guess.is_some(), "{x} {y}");
+    }
+    println!("crossing the edge: {complete} with a domain, {proved} proved indiscrete, {neither} undecided");
+    assert!(neither <= 2);
 }
 
 /// The percentage of the sphere inside every face.
@@ -698,7 +764,7 @@ fn near_the_edge() {
     });
     let [complete, proved, neither] = [0, 1, 2].map(|i| results.iter().map(|r| r[i]).sum::<usize>());
     println!("two parabolics: {complete} with a domain, {proved} proved indiscrete, {neither} undecided");
-    assert!(neither < 36);
+    assert!(neither < 5);
 }
 
 /// Going from geometrically finite groups to ones that aren't discrete, what is between

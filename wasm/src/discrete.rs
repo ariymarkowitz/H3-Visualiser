@@ -123,6 +123,35 @@ pub fn breaks_jorgensen(a: &Approx, b: &Approx) -> bool {
         && !conjugate.m.same(&a.m, MARGIN.sqrt() + a.err + conjugate.err)
 }
 
+/// Whether the pair looks like it breaks the inequality, going by the matrices alone.
+pub fn seems_to_break_jorgensen(a: &M, b: &M) -> bool {
+    let exact = |m: &M| Approx { m: *m, err: 0.0 };
+    breaks_jorgensen(&exact(a), &exact(b))
+}
+
+/// The product of the letters of a word, with a bound on the error that is much smaller than
+/// from multiplying `Approx`s. That supposes that the errors grow with every factor. Here,
+/// the error made at each letter is multiplied by the size of the product of the letters
+/// before it, and of those after it.
+pub fn product(letters: &[M], word: &[u8]) -> Approx {
+    let mut after = vec![1.0; word.len()];
+    let mut m = M::ID;
+    for (i, &x) in word.iter().enumerate().rev() {
+        after[i] = m.size();
+        m = letters[x as usize].mul(&m);
+    }
+    let mut m = M::ID;
+    let mut err = 0.0;
+    for (&x, after) in word.iter().zip(after) {
+        let g = &letters[x as usize];
+        // Once for the rounding of the letter itself, and once for the product.
+        err += 8.0 * f64::EPSILON * m.size() * g.size() * after;
+        m = m.mul(g);
+    }
+    // To make up for the sizes being rounded, and for products of errors.
+    Approx { m, err: if err < 1e-3 { 2.0 * err } else { f64::INFINITY } }
+}
+
 /// The words up to a length in the generators, which should include inverses.
 fn words(gens: &[Approx], longest: usize) -> Vec<Approx> {
     let mut words: Vec<(Approx, usize)> = gens.iter().enumerate().map(|(i, g)| (*g, i)).collect();

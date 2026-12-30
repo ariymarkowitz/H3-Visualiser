@@ -14,7 +14,7 @@
 //! the copies of D around each edge also fit together exactly.
 
 use crate::classify::{classify, Class};
-use crate::discrete::{breaks_jorgensen, find_dense_translations, find_proof, find_proof_in_words, Proof};
+use crate::discrete::{breaks_jorgensen, find_dense_translations, find_proof, find_proof_in_words, product, seems_to_break_jorgensen, Proof};
 use crate::guess::{guess, Guess};
 use crate::math::*;
 use crate::tree::symmetric_generators;
@@ -34,6 +34,8 @@ const MIN_COSH: f64 = 1.0 + 2e-4;
 const MAX_ACTIVE: usize = 250;
 const MAX_PRODUCTS: usize = 400_000;
 const MAX_ROUNDS: usize = 150;
+/// The most faces once the search has gone wrong.
+const MAX_COLLAPSED: usize = 60;
 /// The most copies of D to look for around an edge.
 pub(crate) const MAX_CYCLE: usize = 400;
 /// If the search ends without a domain, the elements with more error than this are not to
@@ -667,7 +669,7 @@ fn shorten(gens: &[(Approx, Word)]) -> (Vec<(Approx, Word)>, Option<Vec<Approx>>
 }
 
 /// Stops early if there are more than `max_active` faces.
-fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
+fn close_up(gens: &[(Approx, Word)], letters: &[M], max_active: usize) -> Closure {
     let mut poly = Polyhedron::new();
     let mut next_id = 0;
     let mut fixing: Option<Approx> = None;
@@ -687,7 +689,14 @@ fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
                 // Checked now, as in a group that isn't discrete it is soon replaced by
                 // shorter elements, with more error.
                 let g = e.approx();
-                if proof.get().is_none() && gens.iter().any(|(s, _)| breaks_jorgensen(s, &g) || breaks_jorgensen(&g, s)) {
+                let breaks = |(s, word): &(Approx, Word)| {
+                    let either = |a: &Approx, b: &Approx| breaks_jorgensen(a, b) || breaks_jorgensen(b, a);
+                    either(s, &g)
+                        || (seems_to_break_jorgensen(&s.m, &g.m) || seems_to_break_jorgensen(&g.m, &s.m))
+                            && [word, &e.word].iter().all(|w| w.len() == w.start().len())
+                            && either(&product(letters, word.start()), &product(letters, e.word.start()))
+                };
+                if proof.get().is_none() && gens.iter().any(breaks) {
                     proof.set(Some(Proof::Jorgensen));
                 }
                 poly.cut(e);
@@ -706,6 +715,7 @@ fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
     // The polyhedron when all its elements could last be trusted.
     let mut trusted: Option<Vec<Face>> = None;
     let mut many = false;
+    let (mut most_faces, mut collapsed) = (0, false);
     'search: for _ in 0..MAX_ROUNDS {
         let active = poly.active();
         let first_with_many = !many && active.len() > TRUSTED_FACES;
@@ -713,7 +723,12 @@ fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
         if first_with_many || active.iter().all(|e| e.err <= MAX_FACE_ERROR) {
             trusted = Some(poly.faces.clone());
         }
-        if active.len() > if proof.get().is_some() { MAX_ROUGH_FACES } else { max_active } {
+        // If most of the faces have gone, and there is too much error to trust the rest, it
+        // won't find a domain. (When it does, there are never fewer faces than before by then.)
+        // It may still find a proof, though rarely once there are many faces again.
+        most_faces = most_faces.max(active.len());
+        collapsed |= 2 * active.len() < most_faces && active.iter().any(|e| e.err > MAX_FACE_ERROR);
+        if proof.get().is_some() || active.len() > if collapsed { MAX_COLLAPSED } else { max_active } {
             break;
         }
         let pairs = if every {
@@ -1009,11 +1024,12 @@ impl Domain {
             ([0.6, -0.64, -0.48], 0.27),
             ([-0.36, -0.48, 0.8], 0.63),
         ];
+        let letters: Vec<M> = input.iter().map(|g| g.normalized().unwrap_or(M::ID)).flat_map(|m| [m, m.inv()]).collect();
         let mut first: Option<(Closure, Approx)> = None;
         for (n, d) in BASES {
             let base = Approx::rounded(translation(n, d));
             let moved: Vec<_> = gens.iter().map(|(g, w)| (base.inv().mul(g).mul(&base), w.clone())).collect();
-            let closure = close_up(&moved, max_active);
+            let closure = close_up(&moved, &letters, max_active);
             let done = closure.complete || !closure.bad_base || closure.proof.is_some();
             if done || first.is_none() {
                 first = Some((closure, base));
