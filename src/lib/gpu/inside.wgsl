@@ -483,7 +483,9 @@ fn seenAt(frame: i32, m: mat2x4f, ahead: vec4f, behind: vec4f) -> Ray {
 //
 // Dividing by the product with V makes distances the same as on a plane, and gives 1 / height. Here x is
 // the distance past the face and r is e^s, where s is the distance along the ray.
-fn skipWalls(cusp: u32, plane: vec4f, E: vec4f, F: vec4f, narrow: vec2f) -> f32 {
+//
+// It returns that, and 1 if what comes after it is the sky.
+fn skipWalls(cusp: u32, plane: vec4f, E: vec4f, F: vec4f, narrow: vec2f) -> vec2f {
   let end = cusp + u32(neighbors[cusp].x);
   let V = neighbors[cusp + 3u];
   let p = dot(V, E);
@@ -495,8 +497,12 @@ fn skipWalls(cusp: u32, plane: vec4f, E: vec4f, F: vec4f, narrow: vec2f) -> f32 
   // E is outside the wall there by speed (p + q) / (p r² + q).
   let misses = (speed * (p + q) / narrow - q) / max(p, 1e-12);
   let first = select(misses.y, misses.x, misses.x > 1.0);
-  if (first > 1.0) { high = min(high, sqrt(first)); }
-  if (speed * (high * high - 1.0) < width * (p * high * high + q)) { return 0.0; }
+  var sky = 0.0;
+  if (first > 1.0 && first < high * high) {
+    high = sqrt(first);
+    sky = 1.0;
+  }
+  if (speed * (high * high - 1.0) < width * (p * high * high + q)) { return vec2f(0.0, sky); }
   let sides = neighbors[cusp].y;
   var low = 1.0;
   var last = high;
@@ -535,10 +541,13 @@ fn skipWalls(cusp: u32, plane: vec4f, E: vec4f, F: vec4f, narrow: vec2f) -> f32 
       if (out) { out_by = r; } else { low = r; }
       if (low >= out_by) { break; }
     }
-    if (low < last || out_by < last) { high = min(low, out_by); }
+    if (low < last || out_by < last) {
+      high = min(low, out_by);
+      sky = 0.0;
+    }
   }
   // The last time isn't skipped, as the edges of the walls can start to show there.
-  return max(floor(speed * (high * high - 1.0) / (p * high * high + q) / width) - 1.0, 0.0);
+  return vec2f(max(floor(speed * (high * high - 1.0) / (p * high * high + q) / width) - 1.0, 0.0), sky);
 }
 
 fn look(offset: vec2f) -> vec3f {
@@ -564,6 +573,8 @@ fn look(offset: vec2f) -> vec3f {
   var wallAt = -1.0;
   var wallAway = 0.0;
   var wallLine = 0.0;
+  // Whether it is going down a cusp to the sky.
+  var toSky = false;
 
   for (var n = 0; n < MAX_CROSSINGS; n++) {
     let row = frame * count;
@@ -879,7 +890,9 @@ fn look(offset: vec2f) -> vec3f {
     var cusp = between.z;
     while (cusp < between.w && dot(neighbors[cusp + 3u], ray.E + ray.F) >= 2.0) { cusp += u32(neighbors[cusp].x); }
     if (cusp < between.w) {
-      let times = skipWalls(cusp, frames[next].plane, ray.E, ray.F, 0.5 * exp(travelled) * vec2f(max(sample, OUTLINE_GAP), sample));
+      let skip = skipWalls(cusp, frames[next].plane, ray.E, ray.F, 0.5 * exp(travelled) * vec2f(max(sample, OUTLINE_GAP), sample));
+      let times = skip.x;
+      toSky = skip.y > 0.0;
       if (times > 0.0) {
         let m = mat2x4f(neighbors[cusp + 1u], neighbors[cusp + 2u]) * times + mat2x4f(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
         let size = act(m, ray.ahead);
@@ -972,8 +985,11 @@ fn look(offset: vec2f) -> vec3f {
     alpha = max(alpha, 1.0 - exp(-TINT * passed));
     color += through * alpha * mix(inside.background, paint, clear);
     through *= 1.0 - alpha;
-    // What is left has almost faded out a bit before then, so it can already stop.
-    if (through * fog(travelled) < 1.35 * faint) { break; }
+    // What is left has almost faded out a bit before then, so it can already stop. But the sky down a
+    // cusp isn't drawn as being as far away as it is, so rays that get to it have to go on for longer.
+    let seen = select(travelled, min(travelled, max(travelled - log(E.w), 0.0)), toSky);
+    let early = select(1.35, 1.0, between.z < between.w);
+    if (through * fog(seen) < early * faint) { break; }
 
     frame = i32(frames[next].next);
     if (frame == next) {
