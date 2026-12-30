@@ -1,4 +1,8 @@
 //! Breadth-first search of the Cayley graph.
+//!
+//! The search takes a while for a large graph. But if the generators only change a little, so
+//! does the graph: its vertices are mostly the same words. So a finished one can be moved to
+//! fit new generators, which is much quicker than searching again.
 
 use crate::math::*;
 
@@ -15,6 +19,8 @@ const CELL_OFFSET: f64 = std::f64::consts::SQRT_2;
 const CELL_MARGIN: f64 = 1e-4;
 const EMPTY: u32 = u32::MAX;
 const NO_GEN: u8 = u8::MAX;
+/// The part of the second number of an edge that is a vertex.
+const INDEX_MASK: u32 = 0x0fffffff;
 
 pub struct Generator {
     pub m: M,
@@ -54,8 +60,9 @@ struct Vertex {
     /// Longest edge reaching this vertex.
     size: f64,
     cell: u32,
-    /// Generator that first reached this vertex.
+    /// Generator that first reached this vertex, and the vertex it was reached from.
     gen: u8,
+    parent: u32,
 }
 
 /// Kept across builds so its memory is reused.
@@ -69,8 +76,20 @@ pub struct Tree {
     pub gpu_vertices: Vec<[f32; 4]>,
     /// Per edge: start vertex, and end vertex with the generator in the top 4 bits.
     pub gpu_edges: Vec<[u32; 2]>,
+    /// The edges to vertices that were already found. There is one for each relation, so they
+    /// may not fit once the generators change.
+    closing: Vec<u32>,
+    /// The ones among them that don't fit since the tree was moved, and the edges without them.
+    broken: Vec<u32>,
+    fitting: Vec<[u32; 2]>,
     /// Whether the search stopped early because it hit the vertex limit.
     pub truncated: bool,
+}
+
+/// How close matrices have to be to be the same element, if they move the origin by
+/// acosh(t). Entries grow with t, and float error grows with them.
+fn tolerance(t: f64) -> f64 {
+    MAT_EPSILON * t.sqrt().max(1.0)
 }
 
 fn slot(cell: u32, len: usize) -> usize {
@@ -89,6 +108,8 @@ impl Tree {
         self.vertices.clear();
         self.gpu_vertices.clear();
         self.gpu_edges.clear();
+        self.closing.clear();
+        self.broken.clear();
         self.truncated = false;
         if self.table.is_empty() {
             self.table = vec![EMPTY; 1 << 12];
@@ -129,6 +150,9 @@ impl Tree {
                     vertex.size = vertex.size.max(dot(d, d).sqrt());
                     if w == n {
                         vertex.gen = gi as u8;
+                        vertex.parent = v as u32;
+                    } else {
+                        self.closing.push(self.gpu_edges.len() as u32);
                     }
                     self.gpu_edges.push([v as u32, w as u32 | (gi as u32) << 28]);
                 }
@@ -138,6 +162,54 @@ impl Tree {
                 break;
             }
         }
+    }
+
+    /// Moves the tree that was built to fit other matrices, keeping the words of its vertices.
+    /// Edges are left out if they no longer join the vertices that they should. Returns
+    /// whether different edges are left out than before, or None if the matrices don't
+    /// correspond to the generators of the tree. It isn't changed then.
+    ///
+    /// This doesn't look for new vertices, or new relations.
+    pub fn move_to(&mut self, input: &[M]) -> Option<bool> {
+        let gens = symmetric_generators(input);
+        let kind = |g: &Generator| (g.label, g.inverse);
+        if self.vertices.is_empty() || !gens.iter().map(kind).eq(self.gens.iter().map(kind)) {
+            return None;
+        }
+        self.gens = gens;
+        // Parents come first.
+        for i in 1..self.vertices.len() {
+            let Vertex { gen, parent, .. } = self.vertices[i];
+            let m = self.vertices[parent as usize].m.mul(&self.gens[gen as usize].m);
+            self.vertices[i].m = m;
+            let v = m.orbit_point().1;
+            let at = &mut self.gpu_vertices[i];
+            *at = [v[0] as f32, v[1] as f32, v[2] as f32, at[3]];
+        }
+
+        let fits = |&edge: &u32| {
+            let [v, w] = self.gpu_edges[edge as usize];
+            let m = self.vertices[v as usize].m.mul(&self.gens[(w >> 28) as usize].m);
+            m.same(&self.vertices[(w & INDEX_MASK) as usize].m, tolerance(m.orbit_point().0))
+        };
+        let broken: Vec<u32> = self.closing.iter().copied().filter(|e| !fits(e)).collect();
+        if broken == self.broken {
+            return Some(false);
+        }
+        self.broken = broken;
+        self.fitting.clear();
+        let mut start = 0;
+        for &edge in &self.broken {
+            self.fitting.extend_from_slice(&self.gpu_edges[start..edge as usize]);
+            start = edge as usize + 1;
+        }
+        self.fitting.extend_from_slice(&self.gpu_edges[start..]);
+        Some(true)
+    }
+
+    /// The edges to draw.
+    pub fn edges(&self) -> &[[u32; 2]] {
+        if self.broken.is_empty() { &self.gpu_edges } else { &self.fitting }
     }
 
     fn find_or_add(&mut self, m: M, depth: u32) -> usize {
@@ -150,8 +222,7 @@ impl Tree {
             let f = x - x.round();
             if f > 0.5 - CELL_MARGIN { 1 } else if f < CELL_MARGIN - 0.5 { -1 } else { 0 }
         });
-        // Entries grow with t, and float error grows with them.
-        let eps = MAT_EPSILON * t.sqrt().max(1.0);
+        let eps = tolerance(t);
         for corner in 0..8 {
             if (0..3).any(|i| corner >> i & 1 == 1 && near[i] == 0) {
                 continue;
@@ -164,7 +235,7 @@ impl Tree {
 
         let id = self.vertices.len();
         let cell = hash_cell(home[0], home[1], home[2]);
-        self.vertices.push(Vertex { m, ball, size: 0.0, cell, gen: NO_GEN });
+        self.vertices.push(Vertex { m, ball, size: 0.0, cell, gen: NO_GEN, parent: 0 });
         self.gpu_vertices.push([v[0] as f32, v[1] as f32, v[2] as f32, depth as f32]);
         if 2 * self.vertices.len() > self.table.len() {
             self.table = vec![EMPTY; 2 * self.table.len()];

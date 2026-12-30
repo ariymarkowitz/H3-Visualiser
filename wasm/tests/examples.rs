@@ -1077,3 +1077,70 @@ fn tree_counts() {
         }
     }
 }
+
+/// Moving a tree puts it where a new search does, except for what the search leaves out or adds.
+#[test]
+fn moved_trees_match_new_ones() {
+    // Its translations commute whatever the first entry is, so it has relations that stay.
+    let elementary = |z: C| [M([z, c(0.0, -1.0), c(0.0, 0.0), c(1.0, 0.0)]), M([c(1.0, 0.0), c(2.0, 0.0), c(0.0, 0.0), c(1.0, 0.0)])];
+    // These relations break as soon as anything changes.
+    let cusp = |z: C| [figure_eight()[0], M([c(1.0, 0.0), c(0.0, 0.0), figure_eight()[1].0[2] + z, c(1.0, 0.0)])];
+    let start = c(1.5423960883496548, 0.8824890417986753);
+    let cases = [
+        ("elementary", elementary(start), elementary(start + c(0.01, -0.02)), true),
+        ("free", schottky(), [schottky()[0], M([schottky()[1].0[0] + c(0.0, 0.01), schottky()[1].0[1], schottky()[1].0[2], schottky()[1].0[3]])], true),
+        ("figure eight", cusp(c(0.0, 0.0)), cusp(c(0.02, 0.01)), false),
+    ];
+    for (name, before, after, keeps) in cases {
+        let mut moved = Tree::default();
+        moved.build(&before, 16, 0.005, 600_000);
+        let found = moved.gpu_edges.clone();
+        let time = Instant::now();
+        assert!(moved.move_to(&after).is_some());
+        let time = time.elapsed();
+        let mut new = Tree::default();
+        let search = Instant::now();
+        new.build(&after, 16, 0.005, 600_000);
+        let search = search.elapsed();
+        println!("moved {name:12} {:6} vertices, {:6} of {:6} edges fit, {time:?} against {search:?}", moved.gpu_vertices.len(), moved.edges().len(), found.len());
+        assert_eq!(moved.edges().len() == found.len(), keeps, "{name}");
+
+        // Every edge left is as long as its generator.
+        let at = |i: u32| {
+            let v = moved.gpu_vertices[i as usize];
+            let v = [v[0] as f64, v[1] as f64, v[2] as f64];
+            ((1.0 + dot(v, v)).sqrt(), v)
+        };
+        for [v, w] in moved.edges() {
+            let ((s, a), (t, b)) = (at(*v), at(w & 0x0fffffff));
+            let cosh = moved.gens[(w >> 28) as usize].length.cosh();
+            // The positions are rounded to single precision.
+            assert!((s * t - dot(a, b) - cosh).abs() < 1e-5 * s * t, "{name}");
+        }
+
+        // The vertices near the middle are in the same places.
+        let near = |t: &Tree| {
+            let mut points: Vec<V3> = t.elements().map(|m| m.orbit_point()).filter(|p| p.0 < 6.0).map(|p| p.1).collect();
+            points.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            points
+        };
+        let (a, b) = (near(&moved), near(&new));
+        let missing = |a: &[V3], b: &[V3]| a.iter().filter(|p| !b.iter().any(|q| dot(sub(**p, *q), sub(**p, *q)) < 1e-10)).count();
+        if keeps {
+            println!("  near the middle: {} and {}, missing {} and {}", a.len(), b.len(), missing(&a, &b), missing(&b, &a));
+        }
+        // It only has words that the search could find.
+        if name == "free" {
+            assert_eq!((missing(&a, &b), missing(&b, &a)), (0, 0), "{name}");
+        }
+
+        // Moving it back gives the same tree.
+        assert!(moved.move_to(&before).is_some());
+        assert_eq!(moved.edges(), found, "{name}");
+    }
+    // Different generators don't fit.
+    let mut tree = Tree::default();
+    tree.build(&schottky(), 5, 0.0, 10_000);
+    assert_eq!(tree.move_to(&[schottky()[0], M::ID]), None);
+    assert_eq!(tree.move_to(&[schottky()[0]]), None);
+}

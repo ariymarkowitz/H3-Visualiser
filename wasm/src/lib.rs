@@ -36,6 +36,12 @@ struct State {
     class: String,
 }
 
+impl State {
+    fn list_generators(&mut self) {
+        self.generators = self.tree.gens.iter().map(|g| [g.label as f32, g.length as f32]).collect();
+    }
+}
+
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
 }
@@ -59,8 +65,8 @@ getters! {
 
     vertices_ptr: *const [f32; 4] = |s| s.tree.gpu_vertices.as_ptr();
     vertex_count: usize = |s| s.tree.gpu_vertices.len();
-    edges_ptr: *const [u32; 2] = |s| s.tree.gpu_edges.as_ptr();
-    edge_count: usize = |s| s.tree.gpu_edges.len();
+    edges_ptr: *const [u32; 2] = |s| s.tree.edges().as_ptr();
+    edge_count: usize = |s| s.tree.edges().len();
     generators_ptr: *const [f32; 2] = |s| s.generators.as_ptr();
     generator_count: usize = |s| s.generators.len();
     tree_truncated: bool = |s| s.tree.truncated;
@@ -111,7 +117,19 @@ pub extern "C" fn build_tree(count: usize, depth: u32, min_size: f64, max_vertic
     with(|s| {
         let input = matrices(s, count);
         s.tree.build(&input, depth, min_size, max_vertices);
-        s.generators = s.tree.gens.iter().map(|g| [g.label as f32, g.length as f32]).collect();
+        s.list_generators();
+    })
+}
+
+/// Moves the last tree built to fit other matrices. Returns 0 if that isn't possible, or 1, or
+/// 2 if its edges have changed too.
+#[no_mangle]
+pub extern "C" fn move_tree(count: usize) -> u32 {
+    with(|s| {
+        let input = matrices(s, count);
+        let Some(changed) = s.tree.move_to(&input) else { return 0 };
+        s.list_generators();
+        if changed { 2 } else { 1 }
     })
 }
 

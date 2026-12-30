@@ -1,9 +1,10 @@
 import wasmUrl from './h3_core.wasm?url'
-import type { DomainResult, Request, TreeResult } from './core'
+import type { Request, Result } from './core'
 
 // The exports of wasm/src/lib.rs.
 type Core = { memory: WebAssembly.Memory } & {
   build_tree(count: number, depth: number, minSize: number, maxVertices: number): void
+  move_tree(count: number): number
   build_domain(count: number): void
 } & Record<
   | 'input_ptr'
@@ -21,7 +22,7 @@ const STEP_BYTES = 64
 const RIM_BYTES = 64
 const LETTER_BYTES = 64
 
-function run(core: Core, request: Request): TreeResult | DomainResult {
+function run(core: Core, request: Request): Result {
   // Memory can move when it grows, so views are always made fresh.
   const read = (ptr: number, bytes: number) => core.memory.buffer.slice(ptr, ptr + bytes) as ArrayBuffer
 
@@ -29,18 +30,21 @@ function run(core: Core, request: Request): TreeResult | DomainResult {
   const count = request.matrices.length / 8
   const start = performance.now()
 
-  if (request.kind === 'tree') {
-    core.build_tree(count, request.depth, request.minSize, request.maxVertices)
+  if (request.kind !== 'domain') {
+    let moved = 0
+    if (request.kind === 'tree') core.build_tree(count, request.depth, request.minSize, request.maxVertices)
+    else moved = core.move_tree(count)
     const time = performance.now() - start
     const pairs = new Float32Array(read(core.generators_ptr(), 8 * core.generator_count()))
-    return {
-      kind: 'tree',
+    const tree = {
       time,
       vertices: read(core.vertices_ptr(), 16 * core.vertex_count()),
-      edges: read(core.edges_ptr(), 8 * core.edge_count()),
       generators: Array.from({ length: pairs.length / 2 }, (_, i) => ({ label: pairs[2 * i], length: pairs[2 * i + 1] })),
       truncated: !!core.tree_truncated(),
     }
+    const edges = () => read(core.edges_ptr(), 8 * core.edge_count())
+    if (request.kind === 'tree') return { kind: 'tree', ...tree, edges: edges() }
+    return { kind: 'move', ...tree, fits: moved > 0, edges: request.edges || moved === 2 ? edges() : undefined }
   }
 
   core.build_domain(count)
@@ -68,6 +72,6 @@ function run(core: Core, request: Request): TreeResult | DomainResult {
 
 self.onmessage = async ({ data }: MessageEvent<Request>) => {
   const result = run(await core, data)
-  const buffers = result.kind === 'tree' ? [result.vertices, result.edges] : [result.steps, result.words, result.cancellations, result.grid, result.points, result.letters, result.outline]
+  const buffers = result.kind !== 'domain' ? [result.vertices, ...(result.edges ? [result.edges] : [])] : [result.steps, result.words, result.cancellations, result.grid, result.points, result.letters, result.outline]
   self.postMessage(result, { transfer: buffers })
 }

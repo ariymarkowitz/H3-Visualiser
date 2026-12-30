@@ -9,12 +9,21 @@ export type TreeRequest = {
   maxVertices: number
 }
 
+// Moves the last tree that the same worker found to fit other matrices. It keeps its words, so
+// this is much quicker than finding another, but it is only right if they are close.
+export type MoveRequest = {
+  kind: 'move'
+  matrices: Float64Array
+  // Whether to return the edges even if they are the same as last time.
+  edges: boolean
+}
+
 export type DomainRequest = {
   kind: 'domain'
   matrices: Float64Array
 }
 
-export type Request = TreeRequest | DomainRequest
+export type Request = TreeRequest | MoveRequest | DomainRequest
 
 // The buffers hold GPU data; see wasm/src/tree.rs and wasm/src/domain.rs.
 export interface TreeResult {
@@ -27,6 +36,16 @@ export interface TreeResult {
   generators: { label: number; length: number }[]
   truncated: boolean
 }
+
+// If a tree was moved. The edges are left out if they haven't changed.
+export type MoveResult = Omit<TreeResult, 'kind' | 'edges'> & {
+  kind: 'move'
+  // False if the matrices give different generators, so the tree couldn't be moved.
+  fits: boolean
+  edges: ArrayBuffer | undefined
+}
+
+export type Result = TreeResult | MoveResult | DomainResult
 
 export interface DomainResult {
   kind: 'domain'
@@ -69,7 +88,7 @@ export function packMatrices(gens: CMat[]): Float64Array {
 // Runs requests in a worker, one at a time. A request made while another is
 // running replaces any that is still waiting, so during fast changes the results
 // keep coming and the last one is always for the latest request.
-export class CoreWorker<Q extends Request, R extends TreeResult | DomainResult> {
+export class CoreWorker<Q extends Request, R extends Result> {
   #worker = new Worker(new URL('./core.worker.ts', import.meta.url), { type: 'module' })
   #busy = false
   #waiting: Q | undefined
@@ -82,10 +101,6 @@ export class CoreWorker<Q extends Request, R extends TreeResult | DomainResult> 
       if (next) this.request(next)
       onresult(data)
     }
-  }
-
-  get busy(): boolean {
-    return this.#busy
   }
 
   request(request: Q) {

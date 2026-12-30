@@ -62,7 +62,7 @@ A browser with WebGPU is needed.
 
 ## How it works
 
-- `wasm/` is a Rust library, compiled to WebAssembly and run in web workers. It finds the vertices and edges of the graph, and a Dirichlet domain for the group.
+- `wasm/` is a Rust library, compiled to WebAssembly and run in web workers. It finds the vertices and edges of the graph, and a Dirichlet domain for the group. While the matrices change, a large graph is moved to fit them instead of being found again each time, and the new one is found in the background.
 - `src/lib/gpu/` draws everything with WebGPU. Edges are sent as pairs of vertices, and the GPU chooses a level of detail and works out the geodesics. Animating only changes one matrix.
 - The limit set is worked out separately for each pixel, in `limit.wgsl`. The pixel's boundary point is moved into the Dirichlet domain by the elements that pair its faces, and nearby limit points are then moved back by the inverse of the same element. The distance to the nearest one says whether the pixel is on the limit set.
 - If that is too slow to do at full resolution in every frame, the limit set is also stored on a cube map in the background, and drawn from there while the view turns. Animating moves the stored picture by a Möbius map, which magnifies parts of it. So the limit set is also stored as it is at the end, and halfway if it moves far, and the closest of them is used. The exact method takes over when the view stops, and is also used up close, at a lower resolution if need be.

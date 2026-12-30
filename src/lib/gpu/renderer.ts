@@ -1,4 +1,4 @@
-import { CoreWorker, packMatrices, type DomainRequest, type DomainResult, type TreeRequest, type TreeResult } from '../core/core'
+import { CoreWorker, packMatrices, type DomainRequest, type DomainResult, type MoveRequest, type MoveResult, type TreeRequest, type TreeResult } from '../core/core'
 import { lorentz } from '../math/h3-math'
 import { cequal, cnormsq, mId, minv, mmul, mnormalize, mpow, type CMat, type Vec3 } from '../math/math'
 import { OrbitCamera, TAN_HALF_FOV } from './camera'
@@ -16,6 +16,9 @@ export type RGB = [number, number, number]
 export type LimitSetColor = 'plain' | 'generator'
 // With partial visibility, the tree shows through the limit set.
 export type LimitSetVisibility = 'none' | 'partial' | 'full'
+
+// A drag changes a group in small steps. Each has its own object for `drag`.
+type Group = Pick<TreeRequest, 'matrices' | 'depth'> & { drag: object }
 
 export interface Look {
   background: RGB
@@ -68,8 +71,13 @@ const NODE_CORNERS = [8, 4]
 const TILES = [8, 32, 128]
 const MIN_EDGE_SIZE = 0.005
 const MAX_VERTICES = 600_000
-// The most to look for at first. The rest are found once the group stops changing.
+// The most to look for at first, while the rest are found in the background.
 const FIRST_VERTICES = 100_000
+// The most that the matrices change by in one step of a drag. The tree isn't moved to fit if they
+// change by more, as it would look too different.
+const MAX_STEP = 0.5
+// If this long passes without a step, the drag has probably stopped.
+const STEP_MS = 60
 
 // Aim for the time a frame takes on the GPU (ms) while something is moving. The
 // limit set is drawn at a lower resolution if needed to stay near it.
@@ -113,8 +121,11 @@ const MAX_STRETCH = 1.7
 const DENSITY_SIZE = 512
 const DENSITY_BATCHES = 64
 const DENSITY_GROUPS = 512
-// The points counted in each batch.
-const DENSITY_POINTS = DENSITY_GROUPS * 64 * 128
+// The fewest in a batch while something is moving, if there isn't time for all of them.
+const MIN_DENSITY_GROUPS = 256
+// The points counted for each group of walks, and in the end.
+const GROUP_POINTS = 64 * 128
+const DENSITY_POINTS = DENSITY_BATCHES * DENSITY_GROUPS * GROUP_POINTS
 
 const FRAME_FLOATS = 76
 const LIMIT_FLOATS = 32
@@ -162,10 +173,7 @@ export class Renderer {
   #tree: { edges: number; vertices: number; generators: TreeResult['generators']; truncated: boolean; partial: boolean } | undefined
   #treeBuffers: { vertices: GPUBuffer; edges: GPUBuffer; visible: GPUBuffer; nodes: GPUBuffer } | undefined
   #treeBindings: { cull: GPUBindGroup; draw: GPUBindGroup[] } | undefined
-  #group: Pick<TreeRequest, 'matrices' | 'depth'> | undefined
-  #lastGroup = 0
-  // The group that the second worker is finding the whole tree of.
-  #wholeFor: Pick<TreeRequest, 'matrices' | 'depth'> | undefined
+  #group: Group | undefined
   #domain: DomainResult | undefined
   #limitBindings: GPUBindGroup | undefined
   #outlineBindings: GPUBindGroup | undefined
@@ -176,13 +184,26 @@ export class Renderer {
     | { color: GPUTexture; depth: GPUTexture; front: GPUTexture; back: GPUTexture; sides: { back: GPUBindGroup; front: GPUBindGroup }; cover: { buffer: GPUBuffer; find: GPUBindGroup; use: GPUBindGroup } }
     | undefined
 
-  #treeWorker = new CoreWorker<TreeRequest, TreeResult>(r => this.#setTree(r, r.truncated))
-  // Large trees take a while, so the whole of one is left to another worker. That way it
-  // doesn't hold up the first part of the next.
-  #wholeTreeWorker = new CoreWorker<TreeRequest, TreeResult>(r => {
-    if (this.#wholeFor === this.#group) this.#setTree(r, false)
-    this.#wholeFor = undefined
+  // Finds the first part of each tree.
+  #treeWorker = new CoreWorker<TreeRequest, TreeResult>(r => {
+    // There may be a whole one by now.
+    if (this.#mover === undefined) this.#setTree(r, r.truncated)
+    if (r.truncated) this.#search()
   })
+  // The whole of a large tree takes a while to find. So as the group changes, one of these moves
+  // the last one found to fit, while the other finds the next. Then they swap.
+  #wholeTreeWorkers = [0, 1].map(i => new CoreWorker<TreeRequest | MoveRequest, TreeResult | MoveResult>(r => {
+    if (r.kind === 'tree') this.#setWhole(i, r)
+    else if (i === this.#mover) this.#setMoved(r)
+  }))
+  // The one that has a tree to move, if there is one that suits the group.
+  #mover: number | undefined
+  // What the other one is finding the tree of.
+  #searching: Group | undefined
+  // Whether it has found one that is more recent than the mover's, though not for this group.
+  // It is only used if the group changes again, so that the tree doesn't change without it.
+  #newer = false
+  #lastGroup = 0
   #domainWorker = new CoreWorker<DomainRequest, DomainResult>(r => this.#setDomain(r))
 
   #look: Look | undefined
@@ -194,10 +215,13 @@ export class Renderer {
   #storeBindings: GPUBindGroup | undefined
   #storeRate = 4
   #lastDomain = 0
-  // The density map, and how many batches of walks are in it.
+  // The density map, and how many batches of walks, and points, are in it.
   #densityMap: { counts: GPUBuffer; texture: GPUTexture; faces: GPUBindGroup; view: GPUBindGroup } | undefined
   #walkBindings: GPUBindGroup | undefined
   #batches = 0
+  #points = 0
+  // How many groups of walks there are in a batch while something is moving.
+  #walkGroups = DENSITY_GROUPS
 
   #animated: CMat | undefined
   // How far through the animation it is, from 0 to 1.
@@ -387,9 +411,83 @@ export class Renderer {
   setGroup(gens: CMat[], depth: number) {
     const matrices = packMatrices(gens)
     this.#domainWorker.request({ kind: 'domain', matrices })
-    this.#treeWorker.request({ kind: 'tree', matrices, depth, minSize: MIN_EDGE_SIZE, maxVertices: FIRST_VERTICES })
+    const old = this.#group
+    const step = old && old.depth === depth && old.matrices.length === matrices.length
+      ? Math.hypot(...matrices.map((x, i) => x - old.matrices[i]))
+      : Infinity
+    const drag = step <= MAX_STEP ? old!.drag : {}
+    this.#group = { matrices, depth, drag }
     this.#lastGroup = performance.now()
-    this.#group = { matrices, depth }
+    const swap = this.#newer
+    this.#newer = false
+    if (step > MAX_STEP) this.#mover = undefined
+    else if (swap) this.#mover = this.#searcher
+    if (this.#mover === undefined) {
+      this.#findFirst()
+    } else {
+      this.#move(swap)
+      this.#search()
+    }
+  }
+
+  get #searcher(): number {
+    return this.#mover === 0 ? 1 : 0
+  }
+
+  // Whether a better tree for this group is on its way.
+  get #settling(): boolean {
+    return this.#searching !== undefined || this.#newer
+  }
+
+  #findFirst() {
+    const { matrices, depth } = this.#group!
+    this.#treeWorker.request({ kind: 'tree', matrices, depth, minSize: MIN_EDGE_SIZE, maxVertices: FIRST_VERTICES })
+  }
+
+  // Finds the whole tree, unless it is still finding another. Then this is called again after.
+  #search() {
+    if (this.#searching) return
+    const { matrices, depth } = this.#searching = this.#group!
+    this.#wholeTreeWorkers[this.#searcher].request({ kind: 'tree', matrices, depth, minSize: MIN_EDGE_SIZE, maxVertices: MAX_VERTICES })
+  }
+
+  #move(edges: boolean) {
+    this.#wholeTreeWorkers[this.#mover!].request({ kind: 'move', matrices: this.#group!.matrices, edges })
+  }
+
+  #setWhole(worker: number, result: TreeResult) {
+    const found = this.#searching!
+    const group = this.#group!
+    this.#searching = undefined
+    if (found.drag !== group.drag) {
+      // The group is another one now. If its tree is large too, that is still to be found.
+      if (this.#tree?.partial) this.#search()
+      return
+    }
+    const large = result.vertices.byteLength / 16 > FIRST_VERTICES
+    if (found === group) {
+      // A small one is as quick to find again.
+      this.#mover = large ? worker : undefined
+      this.#setTree(result, false, true)
+    } else if (!large) {
+      this.#mover = undefined
+      this.#findFirst()
+    } else if (this.#mover === undefined) {
+      this.#mover = worker
+      this.#move(true)
+      this.#search()
+    } else {
+      this.#newer = true
+    }
+  }
+
+  #setMoved(result: MoveResult) {
+    if (result.fits) {
+      this.#setTree(result, false)
+    } else {
+      this.#mover = undefined
+      this.#findFirst()
+    }
   }
 
   // Moves everything by m^t, where t goes from 0 to 1. This costs nothing beyond drawing a
@@ -438,9 +536,9 @@ export class Renderer {
     const dt = time - this.#lastFrame
     this.#lastFrame = time
     this.camera.update(dt)
-    if (this.#group && this.#tree?.partial && !this.#wholeFor && !this.#treeWorker.busy && performance.now() - this.#lastGroup > SETTLE_MS) {
-      this.#wholeFor = this.#group
-      this.#wholeTreeWorker.request({ kind: 'tree', ...this.#group, minSize: MIN_EDGE_SIZE, maxVertices: MAX_VERTICES })
+    if (this.#newer && performance.now() - this.#lastGroup > STEP_MS) {
+      this.#newer = false
+      this.#search()
     }
     // If the GPU is behind, let it catch up rather than queueing frames.
     if (this.#inFlight > 1 || !this.#look) return
@@ -451,9 +549,17 @@ export class Renderer {
       if (this.#dense) this.#draw(1, 'density')
       else if (this.#bestStore() !== undefined) this.#draw(1, 'stored')
       else this.#draw(this.#scale)
-    } else if (this.#dense && this.#batches < DENSITY_BATCHES && this.#look.limitSetVisibility !== 'none') {
-      this.#draw(1, 'density')
-    } else if ((this.#drawnScale < 1 || (this.#edgesRough && !this.#tree?.partial)) && time - this.#lastMotion > SETTLE_MS) {
+    } else if (this.#dense && this.#points < DENSITY_POINTS && this.#look.limitSetVisibility !== 'none') {
+      // It changes less and less, so once nothing is moving it isn't shown every time.
+      const last = this.#points + DENSITY_GROUPS * GROUP_POINTS >= DENSITY_POINTS
+      if (time - this.#lastMotion <= SETTLE_MS || last || this.#batches % 4 === 0) {
+        this.#draw(1, 'density')
+      } else {
+        const encoder = this.#device.createCommandEncoder()
+        this.#fillDensity(encoder, DENSITY_GROUPS)
+        this.#submit(encoder)
+      }
+    } else if ((this.#drawnScale < 1 || (this.#edgesRough && !this.#settling)) && time - this.#lastMotion > SETTLE_MS) {
       if (this.#drawnScale < 1 && this.#strips < STRIPS) this.#drawStrip(this.#strips++)
       else this.#draw(1, 'ready')
     } else if (this.#storeWanted() !== undefined) {
@@ -468,7 +574,7 @@ export class Renderer {
     this.#disposed = true
     this.camera.dispose()
     this.#treeWorker.dispose()
-    this.#wholeTreeWorker.dispose()
+    for (const worker of this.#wholeTreeWorkers) worker.dispose()
     this.#domainWorker.dispose()
     this.#device.destroy()
   }
@@ -484,20 +590,26 @@ export class Renderer {
     return this.#device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   }
 
-  // Partial if there is more of it to come.
-  #setTree(result: TreeResult, partial: boolean) {
-    const edges = result.edges.byteLength / 8
+  // Partial if there is more of it to come. If there are no edges, they are the same as before.
+  // If it is final, it may be all that changes, so it is drawn as well as it can be, once
+  // nothing is moving.
+  #setTree(result: TreeResult | MoveResult, partial: boolean, final = false) {
+    const old = this.#tree
+    const edges = result.edges ? result.edges.byteLength / 8 : old!.edges
     const vertices = result.vertices.byteLength / 16
     this.#tree = { edges, vertices, generators: result.generators, truncated: result.truncated, partial }
-    this.#treeBindings = undefined
-    if (edges > 0) this.#uploadTree(result, edges, vertices)
+    if (!result.edges) {
+      this.#device.queue.writeBuffer(this.#treeBuffers!.vertices, 0, result.vertices)
+    } else {
+      this.#treeBindings = undefined
+      if (edges > 0) this.#uploadTree(result.vertices, result.edges, edges, vertices)
+    }
     this.#reportStatus()
-    // The rest of a tree is added when nothing is moving, all at once.
-    if (this.#wholeFor && !partial) this.#edgesRough = true
+    if (final) this.#edgesRough = true
     else this.invalidate()
   }
 
-  #uploadTree(result: TreeResult, edges: number, vertices: number) {
+  #uploadTree(vertexData: ArrayBuffer, edgeData: ArrayBuffer, edges: number, vertices: number) {
     let buffers = this.#treeBuffers
     if (!buffers || buffers.edges.size < 8 * edges || buffers.vertices.size < 16 * vertices) {
       for (const b of buffers ? Object.values(buffers) : []) b.destroy()
@@ -510,26 +622,26 @@ export class Renderer {
         nodes: this.#storage(4 * v),
       }
     }
-    this.#device.queue.writeBuffer(buffers.vertices, 0, result.vertices)
-    this.#device.queue.writeBuffer(buffers.edges, 0, result.edges)
+    this.#device.queue.writeBuffer(buffers.vertices, 0, vertexData)
+    this.#device.queue.writeBuffer(buffers.edges, 0, edgeData)
 
     const frame = { buffer: this.#frameUniform }
     // Bound at their used size, which the shader reads as the array length.
-    const vertexData = { buffer: buffers.vertices, size: 16 * vertices }
-    const edgeData = { buffer: buffers.edges, size: 8 * edges }
+    const usedVertices = { buffer: buffers.vertices, size: 16 * vertices }
+    const usedEdges = { buffer: buffers.edges, size: 8 * edges }
     const nodes = { buffer: buffers.nodes }
     const room = 4 * roomFor(edges)
     this.#treeBindings = {
       cull: this.#device.createBindGroup({
         layout: this.#cullLayout,
-        entries: [frame, vertexData, edgeData, { buffer: this.#draws }, { buffer: buffers.visible }, nodes].map((resource, binding) => ({
+        entries: [frame, usedVertices, usedEdges, { buffer: this.#draws }, { buffer: buffers.visible }, nodes].map((resource, binding) => ({
           binding,
           resource,
         })),
       }),
       draw: [
-        ...this.#edgePipelines.map((p, i) => this.#bind(p, 0, { 0: frame, 1: vertexData, 2: edgeData, 3: { buffer: buffers.visible, offset: i * room, size: room } })),
-        ...this.#nodePipelines.map(p => this.#bind(p, 0, { 0: frame, 1: vertexData, 3: nodes })),
+        ...this.#edgePipelines.map((p, i) => this.#bind(p, 0, { 0: frame, 1: usedVertices, 2: usedEdges, 3: { buffer: buffers.visible, offset: i * room, size: room } })),
+        ...this.#nodePipelines.map(p => this.#bind(p, 0, { 0: frame, 1: usedVertices, 3: nodes })),
       ],
     }
   }
@@ -602,7 +714,7 @@ export class Renderer {
   }
 
   // Follows some more random words, and adds where they lead to the density map.
-  #fillDensity(encoder: GPUCommandEncoder) {
+  #fillDensity(encoder: GPUCommandEncoder, groups: number) {
     const { counts, texture, faces } = this.#densityMap!
     const look = this.#look!
     const d = new Float32Array(DENSITY_FLOATS)
@@ -610,7 +722,8 @@ export class Renderer {
     for (let i = 0; i < 4; i++) d.set(logLight(look.letters[i] ?? look.foreground), 4 * i)
     u[16] = DENSITY_SIZE
     u[17] = this.#batches
-    d[18] = DENSITY_POINTS * (this.#batches + 1)
+    this.#points += groups * GROUP_POINTS
+    d[18] = this.#points
     u[19] = look.limitSetColor === 'generator' ? 1 : 0
     d.set(look.foreground, 20)
     this.#device.queue.writeBuffer(this.#densityUniform, 0, d)
@@ -619,7 +732,7 @@ export class Renderer {
     const walk = encoder.beginComputePass()
     walk.setPipeline(this.#densityPipelines.walk)
     walk.setBindGroup(0, this.#walkBindings!)
-    walk.dispatchWorkgroups(DENSITY_GROUPS)
+    walk.dispatchWorkgroups(groups)
     walk.end()
     for (let face = 0; face < 6; face++) {
       const pass = encoder.beginRenderPass({ colorAttachments: [{ view: faceView(texture, face), loadOp: 'clear', storeOp: 'store' }] })
@@ -767,6 +880,7 @@ export class Renderer {
   #clearStored() {
     for (const store of this.#stores) if (store) store.strips = 0
     this.#batches = 0
+    this.#points = 0
   }
 
   // Whether the limit set takes too long to work out for every frame.
@@ -900,15 +1014,23 @@ export class Renderer {
     const device = this.#device
     const targets = this.#getTargets()
     this.#drawnScale = source === 'stored' ? 0 : scale
-    const off = source === 'ready' ? MIN_OFF : this.#off
+    // Also if it is only adding to the density map.
+    const still = source === 'ready' || this.#lastFrame - this.#lastMotion > SETTLE_MS
+    const off = still && !this.#settling ? MIN_OFF : this.#off
     this.#writeUniforms(look, scale, off, source === 'stored' ? this.#bestStore() : undefined)
     const encoder = device.createCommandEncoder()
 
     const tree = this.#treeBindings
     const all = this.#tree?.edges ?? 0
-    const edges = source === 'ready' && !this.#tree?.partial ? all : Math.min(all, this.#edgeLimit)
+    const edges = still && !this.#settling ? all : Math.min(all, this.#edgeLimit)
     this.#edgesRough = edges < all || off > MIN_OFF
-    if (source === 'density' && this.#batches < DENSITY_BATCHES && look.limitSetVisibility !== 'none') this.#fillDensity(encoder)
+    // Nothing is moving if this frame is only to add to the density map.
+    const moving = this.#lastMotion === this.#lastFrame
+    let groups = 0
+    if (source === 'density' && this.#points < DENSITY_POINTS && look.limitSetVisibility !== 'none') {
+      groups = moving ? this.#walkGroups : DENSITY_GROUPS
+      this.#fillDensity(encoder, groups)
+    }
     if (source !== 'ready') this.#drawLimit(encoder, scale, source)
     // After the limit set is drawn, to leave out what it hides.
     if (tree && this.#tree) {
@@ -982,8 +1104,8 @@ export class Renderer {
 
     this.#submit(encoder, time => {
       if (source === 'stored' && strips > 0) return this.#adaptStore(time, strips)
-      const current = this.#tree?.edges === all && edges === Math.min(all, this.#edgeLimit) && off === this.#off
-      if (source !== 'ready' && current && (source !== 'exact' || scale === this.#scale)) this.#adapt(time, edges, all, source === 'exact')
+      const current = this.#tree?.edges === all && edges === Math.min(all, this.#edgeLimit) && off === this.#off && (groups === 0 || groups === this.#walkGroups)
+      if (source !== 'ready' && current && (source !== 'exact' || scale === this.#scale)) this.#adapt(time, edges, all, source === 'exact', groups)
     })
   }
 
@@ -996,15 +1118,16 @@ export class Renderer {
 
   // Changes how much is drawn while moving, from the time taken by a frame with this many of
   // all the edges. The resolution only matters if the limit set was worked out for it.
-  #adapt(time: number, edges: number, all: number, exact: boolean) {
+  #adapt(time: number, edges: number, all: number, exact: boolean, groups: number) {
     if (exact) this.#exactTime = time
     const average = (this.#frameTime = 0.85 * this.#frameTime + 0.15 * time)
-    let [scale, off, limit] = [this.#scale, this.#off, this.#edgeLimit]
+    let [scale, off, limit, walks] = [this.#scale, this.#off, this.#edgeLimit, this.#walkGroups]
     if (time > SLOW_FRAME * 1.5 || average > SLOW_FRAME) {
       // If it is far too slow, go straight to about the right amount.
       const change = time > 1.5 * SLOW_FRAME ? TARGET_FRAME / time : 0.64
       const most = MAX_OFF * Math.max(1, this.#canvas.height / MAX_OFF_HEIGHT)
-      if (off < most && edges > MIN_EDGES) off = Math.min(most, off / change)
+      if (groups > MIN_DENSITY_GROUPS) walks = Math.max(MIN_DENSITY_GROUPS, Math.floor(groups * change))
+      else if (off < most && edges > MIN_EDGES) off = Math.min(most, off / change)
       else if (exact && scale > MIN_SCALE) scale = Math.max(MIN_SCALE, scale * Math.sqrt(change))
       else if (average > CUT_FRAME && edges > MIN_EDGES) limit = Math.max(MIN_EDGES, Math.floor((edges * CUT_FRAME) / 2 / average))
     } else if (edges < all) {
@@ -1012,11 +1135,13 @@ export class Renderer {
     } else if (average < FAST_FRAME) {
       if (exact && scale < 1) scale = Math.min(1, scale * 1.25)
       else if (off > MIN_OFF) off = Math.max(MIN_OFF, off / 1.25)
+      else if (groups > 0 && walks < DENSITY_GROUPS) walks = Math.min(DENSITY_GROUPS, Math.ceil(walks * 1.25))
     }
-    if (scale === this.#scale && off === this.#off && limit === this.#edgeLimit) return
+    if (scale === this.#scale && off === this.#off && limit === this.#edgeLimit && walks === this.#walkGroups) return
     this.#scale = scale
     this.#off = off
     this.#edgeLimit = limit
+    this.#walkGroups = walks
     // Starting between the two limits, so it takes several frames to change again.
     this.#frameTime = TARGET_FRAME
   }
