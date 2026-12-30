@@ -57,7 +57,7 @@ pub fn symmetric_generators(input: &[M]) -> Vec<Generator> {
 struct Vertex {
     m: M,
     ball: V3,
-    /// Longest edge reaching this vertex.
+    /// Longest edge reaching this vertex, or about how long they are nearby if that is longer.
     size: f64,
     cell: u32,
     /// Generator that first reached this vertex, and the vertex it was reached from.
@@ -102,7 +102,8 @@ fn hash_cell(x: i32, y: i32, z: i32) -> u32 {
 
 impl Tree {
     /// Finds the elements within `depth` generators of the identity. Elements
-    /// whose edges are all shorter than `min_size` in the ball are not expanded.
+    /// whose edges are all shorter than `min_size` in the ball are not expanded,
+    /// unless that is only because their generators hardly move anything.
     pub fn build(&mut self, input: &[M], depth: u32, min_size: f64, max_vertices: usize) {
         self.gens = symmetric_generators(input);
         self.vertices.clear();
@@ -116,6 +117,9 @@ impl Tree {
         } else {
             self.table.fill(EMPTY);
         }
+
+        // How much shorter an edge can be than those before it, past each generator.
+        let shorter: Vec<f64> = self.gens.iter().map(|g| (-g.length).exp()).collect();
 
         self.find_or_add(M::ID, 0);
         self.vertices[0].size = 1.0;
@@ -146,8 +150,11 @@ impl Tree {
                     }
                     let vertex = &mut self.vertices[w];
                     let d = sub(vertex.ball, ball);
+                    // The edges at w can be much longer than this one, if this generator hardly
+                    // moves the origin. Those at v are at most this much longer.
+                    let nearby = size * shorter[gi];
                     // If w isn't new, a longer edge can still save it from pruning.
-                    vertex.size = vertex.size.max(dot(d, d).sqrt());
+                    vertex.size = vertex.size.max(dot(d, d).sqrt()).max(nearby);
                     if w == n {
                         vertex.gen = gi as u8;
                         vertex.parent = v as u32;

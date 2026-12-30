@@ -1552,3 +1552,24 @@ fn dropping() {
         }
     });
 }
+
+/// An isometry that fixes the origin has edges of no length, but the graph goes on past them.
+#[test]
+fn graph_goes_on_past_short_edges() {
+    let near = m([r(1.), r(0.03), r(0.), r(1.)]);
+    for (name, g) in [("modular", modular()), ("near the identity", [near, schottky()[0]])] {
+        let mut tree = Tree::default();
+        tree.build(&g, 8, 0.005, 600_000);
+        let mut all = Tree::default();
+        all.build(&g, 8, 0.0, 600_000);
+        println!("short edges {name}: {} of {} vertices", tree.gpu_vertices.len(), all.gpu_vertices.len());
+        assert!(tree.gpu_vertices.len() > 100, "{name}");
+        // Whatever is left out is small.
+        for v in &all.gpu_vertices {
+            let at = [v[0], v[1], v[2]];
+            let t = (1.0 + at.iter().map(|x| x * x).sum::<f32>()).sqrt();
+            let close = |w: &[f32; 4]| (0..3).all(|i| (w[i] - at[i]).abs() < 1e-3 * t);
+            assert!(t > 20.0 || tree.gpu_vertices.iter().any(close), "{name}: {at:?}");
+        }
+    }
+}
