@@ -3,12 +3,14 @@
   import { validator } from '../utils/validator.svelte'
 
   type StepperInputProps = {
+    id?: string
     min?: number
     max?: number
     value: number
   }
 
   let {
+    id,
     min = 1,
     max = 100,
     value = $bindable()
@@ -39,7 +41,7 @@
 </script>
 
 <div class='number-input'>
-  <input type='text' bind:value={input.text} oninput={input.validate}/>
+  <input type='text' {id} bind:value={input.text} oninput={input.validate}/>
   <div class='number-input-buttons'>
     <button type="button" aria-label="Increment" class='number-input-up' onclick={() => step(1)}><i></i></button>
     <button type="button" aria-label="Decrement" class='number-input-down' onclick={() => step(-1)}><i></i></button>

@@ -5,7 +5,7 @@
   import StepperInput from './lib/ui/StepperInput.svelte'
   import { getTheme, setThemeByName, themes } from './style/themes/themes.svelte'
   import Renderer from './lib/Renderer.svelte'
-  import type { LimitSetColor, LimitSetVisibility, Status } from './lib/gpu/renderer'
+  import type { DomainStyle, LimitSetColor, LimitSetVisibility, Status } from './lib/gpu/renderer'
   import { MAX_DEPTH, MIN_DEPTH, parseInitialState, serializeState } from './lib/urlState'
   import { examples, matchesExample } from './lib/examples'
 
@@ -23,7 +23,7 @@
   let letterColors = $derived(activeIdx.map(i => getTheme().canvas.limitSetColors[i]))
   let limitSetColor: LimitSetColor = $state('generator')
   let limitSetVisibility: LimitSetVisibility = $state('full')
-  let showDomain = $state(false)
+  let domainStyle: DomainStyle = $state('none')
   let inside = $state(false)
   let status: Status | undefined = $state()
 
@@ -114,7 +114,7 @@
 <main>
   <div class="render-container">
     <Renderer
-      {gens} {rawColors} {letterColors} {depth} {limitSetColor} {limitSetVisibility} {showDomain} {animateIso} {inside}
+      {gens} {rawColors} {letterColors} {depth} {limitSetColor} {limitSetVisibility} {domainStyle} {animateIso} {inside}
       onstatus={s => status = s}
     >
       {#if status && gens.length > 0}
@@ -157,7 +157,8 @@
   <div class="sidebar">
     {#each [0, 1] as i}
       <div class="sidebar-row">
-      <input type="checkbox" name="isometry{i+1}" bind:checked={showIso[i]} />Isometry {i + 1}
+      <input type="checkbox" id="isometry{i+1}" name="isometry{i+1}" bind:checked={showIso[i]} />
+      <label for="isometry{i+1}">Isometry {i + 1}</label>
       <MatrixInput
         bind:value={matrices[i]}
         onfocus={elt => isoFocus = { id: i, elt }}
@@ -175,7 +176,8 @@
       </div>
     </div>
     <div class="sidebar-row">
-      Example <select value={exampleName} onchange={e => loadExample(e.currentTarget.value)}>
+      <label for="example">Example</label>
+      <select id="example" value={exampleName} onchange={e => loadExample(e.currentTarget.value)}>
         <option value="" disabled>Choose an example</option>
         {#each examples as example}
           <option>{example.name}</option>
@@ -189,7 +191,8 @@
     <div class="view-options">
       <div class="view-tab" class:hidden={inside}>
         <div class="sidebar-row">
-          Depth<StepperInput bind:value={depth} min={MIN_DEPTH} max={MAX_DEPTH} />
+          <label for="depth">Depth</label>
+          <StepperInput id="depth" bind:value={depth} min={MIN_DEPTH} max={MAX_DEPTH} />
         </div>
         <div class="sidebar-row">
           <label class="field">
@@ -209,8 +212,12 @@
           </label>
         </div>
         <div class="sidebar-row">
-          <input type="checkbox" id="domain" name="domain" bind:checked={showDomain} />
-          <label for="domain">Dirichlet domain{!status || status.discrete ? '' : status.outlined ? ' (approximate)' : ' (none)'}</label>
+          <label for="domain">Dirichlet domain{!status || status.discrete ? '' : status.outlined ? ' (approx.)' : ' (none)'}</label>
+          <select id="domain" bind:value={domainStyle}>
+            <option value="none">None</option>
+            <option value="plain">Plain</option>
+            <option value="colored">Coloured</option>
+          </select>
         </div>
         <div class="sidebar-row">
           {#each [0, 1] as i}
@@ -235,7 +242,8 @@
       </button>
     </div>
     <div class="sidebar-row">
-      Theme <select bind:value={themeInput}>
+      <label for="theme">Theme</label>
+      <select id="theme" bind:value={themeInput}>
         {#each themes as theme}
           <option>{theme.name}</option>
         {/each}
@@ -257,10 +265,6 @@ input[type='checkbox'][name='isometry1']:checked::before {
 
 input[type='checkbox'][name='isometry2']:checked::before {
   background-color: var(--isometry-2);
-}
-
-input[type='checkbox'][name='domain']:checked::before {
-  background-color: var(--domain);
 }
 
 /* The page itself never scrolls, so the picture is always in view. */

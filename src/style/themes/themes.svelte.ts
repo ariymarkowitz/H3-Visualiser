@@ -40,7 +40,6 @@ const cssVars: Record<string, (t: Theme) => string> = {
   '--ui-focusBorder': t => t.ui.focusBorder,
   '--ui-thickBorder': t => t.ui.thickBorder,
   '--ui-lightBorder': t => t.ui.lightBorder,
-  '--domain': t => t.canvas.domainColor,
   '--isometry-1': t => t.canvas.isometryColors[0][0],
   '--isometry-2': t => t.canvas.isometryColors[1][0],
 }

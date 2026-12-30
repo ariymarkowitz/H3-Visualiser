@@ -1,39 +1,9 @@
 import type { DomainResult } from '../core/core'
 import { lorentz } from '../math/h3-math'
 import { cconj, cmul, cnorm, cnormsq, csqrt, csub, det, minv, mmul, mnormalize, type CMat } from '../math/math'
+import { apply, AXIS_COLOR, column, compose, domainLines, negated, plus, product, readFaces, times, turns, wordColor, type Face, type Matrix, type Point, type Rod } from './faces'
 import insideCode from './inside.wgsl?raw'
 import type { RGB } from './renderer'
-
-// Hyperboloid points (x, y, z, t), and 4x4 matrices acting on them in column-major order. The
-// product of two points is x·x' + y·y' + z·z' - t·t'.
-type Point = number[]
-type Matrix = number[]
-
-const product = (a: Point, b: Point) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2] - a[3] * b[3]
-const plus = (a: Point, b: Point, s: number) => a.map((x, i) => x + s * b[i])
-const times = (a: Point, s: number) => a.map(x => x * s)
-const column = (m: Matrix, i: number) => m.slice(4 * i, 4 * i + 4)
-const apply = (m: Matrix, p: Point) => [0, 1, 2, 3].map(i => m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i] * p[3])
-const compose = (m: Matrix, n: Matrix) => [0, 1, 2, 3].flatMap(i => apply(m, column(n, i)))
-const negated = (p: Point) => [p[0], p[1], p[2], -p[3]]
-
-// Part of the line through p with unit tangent d, between these distances from p.
-interface Rod {
-  p: Point
-  d: Point
-  low: number
-  high: number
-}
-
-interface Face {
-  // The unit normal, pointing out.
-  normal: Point
-  element: CMat
-  pairing: Matrix
-  // The word of the element or its inverse, whichever comes first, so that paired faces agree.
-  // Long ones are cut short.
-  word: string
-}
 
 interface Colors {
   background: RGB
@@ -47,7 +17,6 @@ const FACE_FLOATS = 24
 const PIECE_FLOATS = 16
 // These two match inside.wgsl.
 const EDGE_RADIUS = 0.022
-const AXIS_COLOR: RGB = [1, 0.72, 0.1]
 const LOOP_RADIUS = 0.03
 const MAX_PIECES = 128
 // Along each side of the map of the sphere at infinity. Matches SKY_SIZE in inside.wgsl.
@@ -86,12 +55,6 @@ function furthest(faces: Face[], p: Point): Face | undefined {
   return worst
 }
 
-// Whether an isometry is a rotation.
-function turns(m: CMat): boolean {
-  const [re, im] = [m[0].re + m[3].re, m[0].im + m[3].im]
-  return Math.abs(im) < 1e-4 && Math.abs(re) < 2 - 1e-4
-}
-
 // Points at infinity that depend only on the isometries, and move with them, to tell the surfaces
 // apart by. Each has the color to give the surface it is in.
 //
@@ -121,52 +84,6 @@ function landmarks(gens: CMat[]): { point: Point; color: number }[] {
       return { point: [q.re, -q.im, (cnormsq(v) - cnormsq(w)) / 2, (cnormsq(v) + cnormsq(w)) / 2], color }
     })
   })
-}
-
-// Unit normals of two planes meeting at right angles in the axis of a half turn. They are what
-// it takes to their negatives.
-function halfTurn(m: Matrix): Point[] {
-  const out: Point[] = []
-  for (const v of [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]) {
-    let w = plus(v, apply(m, v), -1)
-    for (const n of out) w = plus(w, n, -product(w, n))
-    const size = product(w, w)
-    if (out.length < 2 && size > 1e-3) out.push(times(w, 1 / Math.sqrt(size)))
-  }
-  return out
-}
-
-// Of two words, the shorter, or else the first alphabetically.
-const firstWord = (a: string, b: string) => (a.length < b.length || (a.length === b.length && a < b) ? a : b)
-
-// The most letters of a word to look at.
-const WORD_LETTERS = 64
-
-// Numbers the short words, counting each and its inverse as the same. The letters 0 to 3 are the
-// isometries and their inverses, as in wasm/src/word.rs, so x ^ 1 is the inverse of x.
-const WORD_NUMBERS = new Map<string, number>()
-for (let length = 1, words = ['']; length <= 5; length++) {
-  words = words.flatMap(w => [...'0123'].filter(x => w === '' || +x !== (+w.at(-1)! ^ 1)).map(x => w + x))
-  for (const w of words) {
-    const inverse = [...w].reverse().map(x => +x ^ 1).join('')
-    if (firstWord(w, inverse) === w) WORD_NUMBERS.set(w, WORD_NUMBERS.size)
-  }
-}
-
-// A color that only depends on the word, so it stays the same as the group changes. The isometries
-// themselves are red and blue, like their loops.
-function wordColor(word: string): RGB {
-  let n = WORD_NUMBERS.get(word)
-  if (n === undefined) {
-    n = 7
-    for (const x of word) n = (Math.imul(n, 31) + +x + 1) >>> 0
-  }
-  return hue(n * 0.61803398875)
-}
-
-function hue(h: number): RGB {
-  const part = (k: number) => 0.55 + 0.35 * Math.cos(2 * Math.PI * (h - k / 3))
-  return [part(0), part(1), part(2)]
 }
 
 // The quotient of hyperbolic space by a discrete group, from inside. The camera is always in the
@@ -263,7 +180,7 @@ export class InsideView {
     if (!domain?.complete) return
     const b = domain.base
     const base = [0, 2, 4, 6].map(i => ({ re: b[i], im: b[i + 1] })) as CMat
-    this.#readFaces(domain)
+    this.#faces = readFaces(domain)
     // The domain's middle can move when the group changes, but the camera stays where it was.
     if (this.#base && drag === this.#drag) this.#pose = compose(lorentz(mnormalize(mmul(minv(base), this.#base))), this.#pose)
     this.#base = base
@@ -398,38 +315,6 @@ export class InsideView {
     return encoder
   }
 
-  #readFaces(domain: DomainResult) {
-    const steps = new Float32Array(domain.steps)
-    const refs = new Uint32Array(domain.steps)
-    const letters = new Uint32Array(domain.words)
-    const read = (at: number, count: number) =>
-      Array.from({ length: Math.min(count, WORD_LETTERS) }, (_, i) => (letters[at + (i >> 4)] >>> (2 * (i & 15))) & 3).join('')
-    this.#faces = Array.from({ length: domain.faceCount }, (_, i) => {
-      const s = steps.subarray(16 * i, 16 * i + 16)
-      // The face is halfway between the middle and this point of its orbit.
-      const [x, y, z] = [-s[1], -s[2], -s[3]]
-      // This is t - 1. If the point is close to the middle, t itself is rounded too much for that.
-      const square = x * x + y * y + z * z
-      const rise = square / (Math.sqrt(1 + square) + 1)
-      // Where the word and its inverse are, and how many letters of each, 16 bits each.
-      const [at, inverseAt, , known] = refs.subarray(16 * i + 12, 16 * i + 16)
-      const word = firstWord(read(at, known & 0xffff), read(inverseAt, known >>> 16))
-      const element = mnormalize([4, 6, 8, 10].map(j => ({ re: s[j], im: s[j + 1] })) as CMat)
-      return { normal: times([x, y, z, rise], 1 / Math.sqrt(2 * rise)), element, pairing: lorentz(element), word }
-    })
-    // If the isometries have relations, paired faces can be found by different words.
-    const paired = this.#faces.map(face => {
-      const off = (other: Face) => {
-        // The paired face is where the outside of this one goes.
-        const image = times(apply(face.pairing, face.normal), -1)
-        return Math.hypot(...image.map((x, i) => x - other.normal[i]))
-      }
-      return this.#faces.reduce((a, b) => (off(b) < off(a) ? b : a))
-    })
-    const words = this.#faces.map((face, i) => firstWord(face.word, paired[i].word))
-    this.#faces.forEach((face, i) => (face.word = words[i]))
-  }
-
   // Moves the camera into the domain. It sees the same thing from there.
   #enter() {
     for (let i = 0; i < 500; i++) {
@@ -524,57 +409,10 @@ export class InsideView {
 
   // The edges of the domain, and the axes of rotations through its faces.
   #edges(foreground: RGB): number[] {
-    const out: number[] = []
-    const normals = this.#faces.map(f => f.normal)
-    const middles: Point[] = []
-    // The part in the domain of the line where these planes meet.
-    const add = (a: Point, b: Point, axis: boolean) => {
-      const cosine = product(a, b)
-      if (1 - cosine * cosine < 1e-9) return
-      // The nearest point of the line to the middle of the domain, by removing the normals.
-      const e = times(plus(b, a, -cosine), 1 / Math.sqrt(1 - cosine * cosine))
-      const project = (p: Point) => plus(plus(p, a, -product(p, a)), e, -product(p, e))
-      let p = project([0, 0, 0, 1])
-      p = times(p, 1 / Math.sqrt(-product(p, p)))
-      const d = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]
-        .map(v => project(v)).map(v => plus(v, p, product(v, p)))
-        .reduce((v, w) => (product(w, w) > product(v, v) ? w : v))
-      const along = times(d, 1 / Math.sqrt(product(d, d)))
-      let [low, high] = [-1, 1]
-      for (const n of normals) {
-        // Other faces can touch the edge, up to rounding error.
-        const slack = 1e-5 * p[3]
-        const [at, speed] = [product(n, p) - slack, product(n, along)]
-        if (Math.abs(speed) < slack) {
-          if (at > 0) return
-        } else if (speed > 0) high = Math.min(high, -at / speed)
-        else low = Math.max(low, -at / speed)
-      }
-      if (high - low < 1e-3) return
-      // If more than two faces meet there, it is found more than once.
-      const middle = plus(p, along, (low + high) / 2)
-      const size = Math.sqrt(-product(middle, middle)) || 1
-      if (middles.some(m => Math.hypot(...m.map((x, i) => x - middle[i] / size)) < 1e-3 * m[3])) {
-        if (!axis) return
-      }
-      middles.push(times(middle, 1 / size))
+    return domainLines(this.#faces).flatMap(({ p, d, low, high, axis }) => {
       const color = axis ? AXIS_COLOR : foreground.map(x => 0.6 * x + 0.2)
-      out.push(...negated(p), ...negated(along), ...color, axis ? 1.3 * EDGE_RADIUS : EDGE_RADIUS, low - 0.01, high + 0.01, 0, 0)
-    }
-    this.#faces.forEach(({ normal, element, pairing }, i) => {
-      for (const other of normals.slice(i + 1)) {
-        // The faces on each side of an axis are paired.
-        const image = times(apply(pairing, normal), -1)
-        add(normal, other, Math.hypot(...image.map((x, k) => x - other[k])) < 1e-3 && turns(element))
-      }
-      // A half turn swaps the sides of its axis within the face, so it moves the middle of the
-      // domain straight across it.
-      if (turns(element) && Math.hypot(element[0].re + element[3].re) < 1e-4) {
-        const [r, s] = halfTurn(pairing)
-        if (r && s) add(r, s, true)
-      }
+      return [...negated(p), ...negated(d), ...color, axis ? 1.3 * EDGE_RADIUS : EDGE_RADIUS, low - 0.01, high + 0.01, 0, 0]
     })
-    return out
   }
 
   // Colors the parts of the sphere at infinity in the domain, with one color for each surface

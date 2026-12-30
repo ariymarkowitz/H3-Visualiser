@@ -1,6 +1,6 @@
 <script lang="ts" module>
   import type { Snippet } from 'svelte'
-  import type { LimitSetColor, LimitSetVisibility, RGB, Status } from './gpu/renderer'
+  import type { DomainStyle, LimitSetColor, LimitSetVisibility, RGB, Status } from './gpu/renderer'
 
   export type RendererProps = {
     depth: number
@@ -11,7 +11,7 @@
     limitSetColor: LimitSetColor
     limitSetVisibility: LimitSetVisibility
     // Shown only if one is found.
-    showDomain: boolean
+    domainStyle: DomainStyle
     animateIso?: CMat
     // Whether to show the quotient from inside, instead of the ball.
     inside?: boolean
@@ -36,7 +36,7 @@
   import { type CMat } from './math/math'
   import { getTheme } from '../style/themes/themes.svelte'
 
-  let { depth, gens, rawColors, letterColors, limitSetColor, limitSetVisibility, showDomain, animateIso, inside = false, onstatus, children }: RendererProps = $props()
+  let { depth, gens, rawColors, letterColors, limitSetColor, limitSetVisibility, domainStyle, animateIso, inside = false, onstatus, children }: RendererProps = $props()
 
   let canvas: HTMLCanvasElement
   let renderer: Renderer | undefined = $state.raw()
@@ -55,7 +55,8 @@
       letters: letterColors.flat().map(parseColor),
       limitSetColor,
       limitSetVisibility,
-      domain: showDomain ? parseColor(theme.canvas.domainColor) : undefined,
+      domain: parseColor(theme.canvas.domainColor),
+      domainStyle,
     })
   })
 

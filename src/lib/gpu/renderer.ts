@@ -2,6 +2,7 @@ import { CoreWorker, packMatrices, type DomainRequest, type DomainResult, type M
 import { lorentz } from '../math/h3-math'
 import { cequal, cnormsq, mId, minv, mmul, mnormalize, mpow, type CMat, type Vec3 } from '../math/math'
 import { OrbitCamera, TAN_HALF_FOV } from './camera'
+import { gluingSymbols, readFaces, symbolShapes, times, wordColor, type Face } from './faces'
 import { InsideView } from './inside'
 import commonCode from './common.wgsl?raw'
 import domainCode from './domain.wgsl?raw'
@@ -15,6 +16,8 @@ import treeCode from './tree.wgsl?raw'
 export type RGB = [number, number, number]
 
 export type LimitSetColor = 'plain' | 'generator'
+// When colored, there are also symbols to show how the faces are glued together.
+export type DomainStyle = 'none' | 'plain' | 'colored'
 // With partial visibility, the tree shows through the limit set.
 export type LimitSetVisibility = 'none' | 'partial' | 'full'
 
@@ -30,8 +33,9 @@ export interface Look {
   letters: RGB[]
   limitSetColor: LimitSetColor
   limitSetVisibility: LimitSetVisibility
-  // The color to draw the Dirichlet domain in, if it is shown.
-  domain: RGB | undefined
+  // The color of the Dirichlet domain, when it is plain.
+  domain: RGB
+  domainStyle: DomainStyle
 }
 
 export interface Status {
@@ -135,6 +139,10 @@ const DENSITY_FLOATS = 24
 // Steps from the centre of a face of the domain to its outline.
 const DOMAIN_RINGS = 12
 const DOMAIN_OPACITY = 0.13
+const COLORED_OPACITY = 0.2
+const SYMBOL_FLOATS = 20
+// 6 for each cell in domain.wgsl.
+const SYMBOL_VERTICES = 6 * 8 * 8
 
 export class Renderer {
   camera: OrbitCamera
@@ -174,7 +182,7 @@ export class Renderer {
   #storedPipeline: GPURenderPipeline
   #densityPipelines: { walk: GPUComputePipeline; faces: GPURenderPipeline; draw: GPURenderPipeline }
   #domainLayout: GPUBindGroupLayout
-  #domainPipelines: { lines: GPURenderPipeline; faces: GPURenderPipeline[] }
+  #domainPipelines: { lines: GPURenderPipeline; faces: GPURenderPipeline[]; symbols: GPURenderPipeline[] }
   #spherePipeline: GPURenderPipeline
 
   #tree: { edges: number; vertices: number; generators: TreeResult['generators']; truncated: boolean; partial: boolean } | undefined
@@ -183,7 +191,11 @@ export class Renderer {
   #group: Group | undefined
   #domain: DomainResult | undefined
   #limitBindings: GPUBindGroup | undefined
-  #outlineBindings: GPUBindGroup | undefined
+  // The colors of the domain's faces, and the symbols on them. Made when they are needed.
+  #paint: { bindings: GPUBindGroup; symbols: number } | undefined
+  #paintBuffers: GPUBuffer[] = []
+  #shapes: GPUTexture
+  #shapeSampler: GPUSampler
   // Remade for each domain.
   #domainBuffers: GPUBuffer[] = []
   #axisBindings: { frame: GPUBindGroup; axes: GPUBindGroup }
@@ -383,7 +395,9 @@ export class Renderer {
       entries: [
         { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+        ...[2, 3, 4].map(binding => ({ binding, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' as const } })),
+        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } },
+        { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
       ],
     })
     const domainPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#domainLayout] })
@@ -393,6 +407,15 @@ export class Renderer {
         vertex: { module: domain, entryPoint: 'faceVertex', constants: { RINGS: DOMAIN_RINGS } },
         fragment: { module: domain, entryPoint: 'faceFragment', targets: [{ format, blend: { color: over, alpha: over } }] },
         primitive: { topology: 'triangle-strip', frontFace: 'cw', cullMode },
+        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'less' },
+        multisample: { count: SAMPLES },
+      })
+    const symbol = (cullMode: GPUCullMode) =>
+      device.createRenderPipeline({
+        layout: domainPipelineLayout,
+        vertex: { module: domain, entryPoint: 'symbolVertex' },
+        fragment: { module: domain, entryPoint: 'symbolFragment', targets: [{ format, blend: { color: over, alpha: over } }] },
+        primitive: { cullMode },
         depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'less' },
         multisample: { count: SAMPLES },
       })
@@ -407,7 +430,10 @@ export class Renderer {
       }),
       // The far faces, then the near ones, so they blend in the right order.
       faces: [face('front'), face('back')],
+      symbols: [symbol('front'), symbol('back')],
     }
+    this.#shapes = symbolShapes(device)
+    this.#shapeSampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 })
 
     this.#axisBindings = {
       frame: this.#bind(this.#axisPipeline, 0, { 0: this.#frameUniform }),
@@ -530,6 +556,7 @@ export class Renderer {
     const colors = (l: Look) => JSON.stringify([l.limitSetColor, l.letters, l.foreground])
     if (!old || colors(old) !== colors(look)) this.#clearStored()
     this.#look = look
+    this.#paint = undefined
     this.#device.queue.writeBuffer(this.#axesUniform, 0, new Float32Array(look.axes.flatMap(c => [...c, 1])))
     this.#insideStale = true
     this.invalidate()
@@ -688,7 +715,7 @@ export class Renderer {
       this.#device.queue.writeBuffer(buffer, 0, data)
       return buffer
     })
-    const [steps, points, words, cancellations, grid, letters, outline] = this.#domainBuffers
+    const [steps, points, words, cancellations, grid, letters] = this.#domainBuffers
     this.#limitBindings = this.#bind(this.#limitPipeline, 0, {
       0: this.#frameUniform,
       1: this.#limitUniform,
@@ -711,13 +738,63 @@ export class Renderer {
     if (this.#dense) this.#setLetters({ buffer: letters, size: result.letters.byteLength })
     this.#clearStored()
     this.#lastDomain = performance.now()
-    this.#outlineBindings = this.#device.createBindGroup({
-      layout: this.#domainLayout,
-      entries: [this.#frameUniform, this.#domainUniform, outline].map((buffer, binding) => ({ binding, resource: { buffer } })),
-    })
+    this.#paint = undefined
     this.#reportStatus()
     this.#insideStale = true
     this.invalidate()
+  }
+
+  // Works out what to draw the domain with.
+  #paintDomain(domain: DomainResult, look: Look) {
+    const rims = new Float32Array(domain.outline)
+    const colors: number[] = []
+    const symbols: number[] = []
+    if (look.domainStyle === 'colored') {
+      const faces = readFaces(domain)
+      const planes = faces.map(({ normal }) => times(normal, 1 / Math.hypot(...normal.slice(0, 3))))
+      const middles = new Map<Face, number[]>()
+      let last: number[] = []
+      let color: RGB = look.domain
+      for (let i = 0; i < rims.length; i += 16) {
+        // The pieces of each face are together.
+        const plane = [...rims.subarray(i + 12, i + 16)]
+        if (plane.some((x, k) => x !== last[k])) {
+          const off = planes.map(p => Math.hypot(...p.map((x, k) => x - plane[k])))
+          const face = faces[off.indexOf(Math.min(...off))]
+          color = wordColor(face.word)
+          middles.set(face, [...rims.subarray(i + 8, i + 11)])
+          last = plane
+        }
+        colors.push(...color, 1)
+      }
+      if (domain.complete) {
+        for (const { face, middle, right, up, size, mirrored, shape } of gluingSymbols(faces, middles)) {
+          const ink = wordColor(face.word).map((x, k) => 0.4 * x + 0.6 * look.foreground[k])
+          symbols.push(...middle, ...right, ...up, ...ink, shape, size, +mirrored, 0, 0)
+        }
+      }
+    } else {
+      for (let i = 0; i < rims.length; i += 16) colors.push(...look.domain, 1)
+    }
+    for (const b of this.#paintBuffers) b.destroy()
+    this.#paintBuffers = [colors, symbols].map(data => {
+      const buffer = this.#storage(4 * Math.max(data.length, SYMBOL_FLOATS))
+      this.#device.queue.writeBuffer(buffer, 0, new Float32Array(data))
+      return buffer
+    })
+    const outline = this.#domainBuffers[6]
+    this.#paint = {
+      bindings: this.#device.createBindGroup({
+        layout: this.#domainLayout,
+        entries: [
+          ...[this.#frameUniform, this.#domainUniform, outline, ...this.#paintBuffers].map((buffer, binding) => ({ binding, resource: { buffer } })),
+          { binding: 5, resource: this.#shapes.createView({ dimension: '2d-array' }) },
+          { binding: 6, resource: this.#shapeSampler },
+        ],
+      }),
+      symbols: symbols.length / SYMBOL_FLOATS,
+    }
+    return this.#paint
   }
 
   // Whether the limit set is drawn as a density map.
@@ -866,8 +943,10 @@ export class Renderer {
     const toDomain = mmul(this.#transform, this.#base)
     this.#writeLimit(this.#limitUniform, look, domain, stored === undefined ? toDomain : mmul(this.#transform, minv(this.#storeMoves[stored])), scale)
 
-    if (look.domain) {
-      queue.writeBuffer(this.#domainUniform, 0, new Float32Array([...lorentz(toDomain), ...look.domain, DOMAIN_OPACITY]))
+    if (look.domainStyle !== 'none') {
+      const colored = look.domainStyle === 'colored'
+      const lines = colored ? look.foreground.map(x => 0.6 * x + 0.2) : look.domain
+      queue.writeBuffer(this.#domainUniform, 0, new Float32Array([...lorentz(toDomain), ...lines, colored ? COLORED_OPACITY : DOMAIN_OPACITY]))
     }
 
     // A limit set covering the whole sphere has no gaps to see the tree through,
@@ -1122,13 +1201,17 @@ export class Renderer {
       }
     }
     const pieces = (this.#domain?.outline.byteLength ?? 0) / 64
-    if (look.domain && this.#outlineBindings && pieces > 0) {
-      pass.setBindGroup(0, this.#outlineBindings)
+    if (look.domainStyle !== 'none' && this.#domain && pieces > 0) {
+      const { bindings, symbols } = this.#paint ?? this.#paintDomain(this.#domain, look)
+      pass.setBindGroup(0, bindings)
       pass.setPipeline(this.#domainPipelines.lines)
       pass.draw(4, pieces)
-      for (const pipeline of this.#domainPipelines.faces) {
+      for (const [i, pipeline] of this.#domainPipelines.faces.entries()) {
         pass.setPipeline(pipeline)
         pass.draw(2 * (DOMAIN_RINGS + 1), pieces)
+        if (symbols === 0) continue
+        pass.setPipeline(this.#domainPipelines.symbols[i])
+        pass.draw(SYMBOL_VERTICES, symbols)
       }
     }
     pass.setPipeline(this.#spherePipeline)
