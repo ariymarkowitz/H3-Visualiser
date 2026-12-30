@@ -2,9 +2,15 @@ import type { DomainResult } from '../core/core'
 import { lorentz } from '../math/h3-math'
 import { cconj, cmul, cnorm, cnormsq, csqrt, csub, det, minv, mmul, mnormalize, type CMat } from '../math/math'
 import { apply, AXIS_COLOR, column, compose, domainLines, negated, plus, product, readFaces, times, turns, wordColor, type Face, type Line, type Matrix, type Point, type Rod } from './faces'
-import { Frames, inverse, seenFrom } from './frames'
+import { findCusps, type Cusp } from './cusps'
+import { flat, Frames, fromLorentz, nearestArcs, seenFrom, toPair, type Piece } from './frames'
 import insideCode from './inside.wgsl?raw'
 import type { RGB } from './renderer'
+
+interface Picture {
+  texture: GPUTexture
+  bindings: GPUBindGroup
+}
 
 interface Colors {
   background: RGB
@@ -14,11 +20,11 @@ interface Colors {
 
 const TAN_HALF_FOV = 0.8
 const UNIFORM_FLOATS = 20
-const FRAME_FLOATS = 44
-const PIECE_FLOATS = 16
-// These two match inside.wgsl.
+const FRAME_FLOATS = 32
+// These three match inside.wgsl.
 const EDGE_RADIUS = 0.022
 const LOOP_RADIUS = 0.03
+const ROUND_DISTANCE = 0.8
 const MAX_PIECES = 128
 // An unfinished domain has many small faces far away. Only edges between this many of the nearest
 // ones are round. The others are only drawn as strips on the faces.
@@ -43,9 +49,13 @@ const STILL_SAMPLES = 3
 // resolution if needed. After, it is drawn in strips.
 const TARGET_FRAME = 12.5
 const SLOW_FRAME = 15
-const FAST_FRAME = 9
+// How much to raise the resolution by at once, and after how many frames that weren't slow. If it was
+// too slow last time, it waits for longer.
+const RAISE = 1.15
+const RAISE_AFTER = 12
+const RETRY_AFTER = 150
 const MIN_SCALE = 0.35
-const MAX_STRIPS = 40
+const MAX_STRIPS = 240
 
 const KEYS: Record<string, [number, number, number]> = {
   KeyW: [0, 0, 1], ArrowUp: [0, 0, 1],
@@ -55,12 +65,36 @@ const KEYS: Record<string, [number, number, number]> = {
   KeyE: [0, 1, 0], KeyQ: [0, -1, 0],
 }
 
-// cosh of how close a rod with this radius gets to the middle.
-function closest({ p, d, low, high }: Rod, radius: number): number {
-  // At a distance t along it, it is p[3] cosh t + d[3] sinh t.
-  const t = Math.max(low, Math.min(high, Math.atanh(-d[3] / p[3])))
-  const cosh = p[3] * Math.cosh(t) + d[3] * Math.sinh(t)
-  return Math.cosh(Math.max(0, Math.acosh(Math.max(cosh, 1)) - radius))
+interface ColoredPiece extends Piece {
+  color: RGB
+}
+
+// cosh of how close a piece gets to the middle, and of how far.
+function extent({ p, d, low: from, high: to, radius }: Piece): [number, number] {
+  const [low, high] = [Math.atanh(Math.max(from, -1)), Math.atanh(Math.min(to, 1))]
+  const distance = (t: number) => Math.acosh(Math.max(p[3] * Math.cosh(t) + d[3] * Math.sinh(t), 1))
+  const nearest = Math.max(low, Math.min(high, Math.atanh(-d[3] / p[3])))
+  // It can go on forever, but the GPU can't use that.
+  const furthest = Math.min(Math.max(distance(Math.max(low, -40)), distance(Math.min(high, 40))), 40)
+  return [Math.cosh(Math.max(0, distance(nearest) - radius)), Math.cosh(furthest + radius)]
+}
+
+// Matches Piece in inside.wgsl.
+function pieceData(piece: ColoredPiece): number[] {
+  const { p, d, low, high, radius, color } = piece
+  return [...toPair(plus(p, d, 1)), ...toPair(plus(p, d, -1)), ...color, radius, low, high, ...extent(piece)]
+}
+
+// What the frame of a face needs to know about a cusp the face leads into. Matches skipWalls in
+// inside.wgsl. The points are given so that a dot product is minus the product.
+function cuspData(frame: CMat, cusp?: Cusp): number[] {
+  if (!cusp) return []
+  const { turn, point, width, color, copies } = cusp
+  const seen = (p: Point) => times(negated(seenFrom(frame, p)), -1)
+  return [
+    ...flat(mmul(minv(frame), mmul(turn, frame))), ...seen(point), ...color, width,
+    ...copies.flatMap(({ middle, past, reach }) => [...seen(middle), past, reach ** 2, -0.5 * product(middle, point), 0]),
+  ]
 }
 
 // Whether there is enough of a domain to go inside.
@@ -120,7 +154,9 @@ export class InsideView {
   #pipeline: GPURenderPipeline
   #showPipeline: GPURenderPipeline
   #sampler: GPUSampler
-  #picture: { texture: GPUTexture; bindings: GPUBindGroup } | undefined
+  // The picture while moving, and the one at full size for when it is still.
+  #moving: Picture | undefined
+  #still: Picture | undefined
   #uniform: GPUBuffer
   #buffers: GPUBuffer[] = []
   #bindings: GPUBindGroup | undefined
@@ -137,7 +173,7 @@ export class InsideView {
   #base: CMat | undefined
   #vertex: Point = [0, 0, 0, 1]
   #loopCount = 0
-  #pieceCount = 0
+  #arcLists = 0
   // The columns are unit tangents to the right, up and back, and the camera's place.
   #pose: Matrix = InsideView.#shift([0, 0, 0])
   #drag: object | undefined
@@ -147,13 +183,17 @@ export class InsideView {
   #velocity = [0, 0, 0]
   #dirty = true
   #lastMotion = 0
-  // Strips drawn smoothly since the last movement, of how many. It is -1 if the picture isn't at
-  // the usual size yet.
+  // Since the last movement, the picture is drawn in strips at full size, and then again more smoothly.
+  // These are how many of them are done, of how many, and how smoothly.
   #strip = 0
   #strips = 1
+  #samples = 1
   #scale = 1
   // Running average of the time to draw a frame while moving.
   #time = TARGET_FRAME
+  // The last scale that was too slow, and how many frames there have been since the scale changed.
+  #slowScale = Infinity
+  #sinceChange = 0
   #abort = new AbortController()
 
   constructor(device: GPUDevice, canvas: HTMLCanvasElement, context: GPUCanvasContext, format: GPUTextureFormat) {
@@ -244,37 +284,40 @@ export class InsideView {
     if (drag !== this.#drag || !this.#avoidWalls()) this.reset()
     this.#drag = drag
 
-    // The order doesn't matter for anything else.
-    const sorted = (pieces: number[][]) => pieces.sort((a, b) => a[14] - b[14]).flat()
-    const loops = sorted(this.#loops(gens, colors.generators))
+    const loops = this.#loops(gens, colors.generators)
     const lines = domainLines(this.#faces, SHORTEST_EDGE)
-    const pieces = [...loops, ...sorted(this.#edges(lines, colors.foreground))]
-    this.#loopCount = loops.length / PIECE_FLOATS
-    this.#pieceCount = pieces.length / PIECE_FLOATS
-    const meeting = new Map(this.#faces.map(face => [face, new Set<Face>()]))
-    for (const { faces: [a, b] } of lines) {
-      if (a === b) continue
-      meeting.get(a)!.add(b)
-      meeting.get(b)!.add(a)
-    }
-    const frames = new Frames(this.#faces, this.#walls, lines)
+    // The edges that go furthest from the middle come first.
+    const pieces = [...loops, ...this.#edges(lines, colors.foreground).sort((a, b) => extent(b)[1] - extent(a)[1])]
+    this.#loopCount = loops.length
+    const frames = new Frames(this.#faces, this.#walls, lines, pieces, this.#reach ? ROUND_DISTANCE : undefined)
     this.#frames = frames
+    const cusps = findCusps(this.#faces, [...this.#faces.map(f => f.normal), ...this.#walls], pieces)
     // The planes that meet each face.
     const neighbors: number[] = []
     // The camera's frame isn't on a face, and its place is set for each picture.
     const data = Array<number>(FRAME_FLOATS).fill(0)
-    this.#faces.forEach((face, i) => {
-      const { normal, element, pairing, pair, word } = face
-      const frame = frames.frames[i]
+    for (const { face, meeting, place: frame, others, next } of frames.frames) {
+      const { normal, element, word } = face
       const start = neighbors.length / 4
-      for (const f of meeting.get(face)!) neighbors.push(...negated(seenFrom(frame, f.normal)))
+      for (const f of meeting) neighbors.push(...negated(seenFrom(frame, f.normal)))
       const rotation = turns(element) ? 1 - (element[0].re + element[3].re) ** 2 / 4 : 0
-      const turn = compose(inverse(frame), compose(pairing, frame))
-      const next = pair ? this.#faces.indexOf(pair) + 1 : -1
-      data.push(...frame, ...negated(seenFrom(frame, normal)), ...wordColor(word), rotation, ...turn, start, neighbors.length / 4, next, 0)
-    })
+      const turn = mmul(minv(frame), mmul(element, frame))
+      const end = neighbors.length / 4
+      // The other frames of the face, nearest first: where each is, its number, and what takes this
+      // frame to it.
+      const seen = others.map(({ frame: number, place }) => ({ number, at: column(lorentz(mmul(minv(frame), place)), 3), move: mmul(minv(place), frame) }))
+      for (const { number, at, move } of seen.sort((a, b) => a.at[3] - b.at[3])) neighbors.push(...negated(at), ...flat(move), number, 0, 0, 0)
+      const cusp = neighbors.length / 4
+      neighbors.push(...cuspData(frame, cusps.get(face)))
+      data.push(...flat(frame), ...negated(seenFrom(frame, normal)), ...wordColor(word), rotation, ...flat(turn), start, end, cusp, neighbors.length / 4, next, 0, 0, 0)
+    }
+    this.#arcLists = frames.nearby.length
+    const arcs = nearestArcs(this.#openings, this.#unfinished, this.#arcLists)
+    const nearbyLists = new Uint32Array(this.#arcLists + arcs.length)
+    nearbyLists.set(frames.nearby)
+    nearbyLists.set(arcs, this.#arcLists)
     for (const buffer of this.#buffers) buffer.destroy()
-    this.#buffers = [data, pieces, this.#openings, neighbors, frames.exits, frames.steps, frames.nearby].map(data => {
+    this.#buffers = [data, pieces.flatMap(pieceData), this.#openings, neighbors, frames.exits, frames.steps, nearbyLists].map(data => {
       // A binding can't be empty, so there is room for at least one of each.
       const buffer = this.#device.createBuffer({ size: 4 * Math.max(data.length, FRAME_FLOATS), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       this.#device.queue.writeBuffer(buffer, 0, data instanceof Uint32Array ? data : Float32Array.from(data))
@@ -297,41 +340,52 @@ export class InsideView {
       this.#dirty = false
       this.#lastMotion = time
       const scale = this.#scale
-      this.#strip = scale < 1 ? -1 : 0
+      this.#strip = 0
+      this.#samples = scale < 1 ? 1 : STILL_SAMPLES
       return { encoder: this.#draw(colors, scale, 1), ondone: time => this.#adapt(time, scale) }
     }
     if (!this.#bindings || time - this.#lastMotion <= SETTLE_MS) return undefined
-    if (this.#strip < 0) {
-      // The strips go over a picture at the usual size.
+    if (this.#strip === this.#strips && this.#samples < STILL_SAMPLES) {
       this.#strip = 0
-      return { encoder: this.#draw(colors, 1, 1) }
+      this.#samples = STILL_SAMPLES
     }
     if (this.#strip === 0) {
-      const whole = (this.#time * STILL_SAMPLES ** 2) / this.#scale ** 2
-      this.#strips = Math.min(MAX_STRIPS, Math.ceil(whole / TARGET_FRAME))
+      const whole = (this.#time * this.#samples ** 2) / this.#scale ** 2
+      this.#strips = Math.min(MAX_STRIPS, this.#canvas.height, Math.ceil(whole / TARGET_FRAME))
     }
     if (this.#strip >= this.#strips) return undefined
-    return { encoder: this.#draw(colors, 1, STILL_SAMPLES, this.#strip++) }
+    return { encoder: this.#draw(colors, 1, this.#samples, this.#strip++) }
   }
 
-  // Changes the resolution while moving, from the time taken by a frame.
+  // Changes the resolution while moving, from the time taken by a frame. With less to do, the GPU
+  // slows down to save power, so frames can take as long at a low resolution as at a higher one. That
+  // means the time can't tell how high it could go, and it has to try.
   #adapt(time: number, scale: number) {
     if (scale !== this.#scale) return
     this.#time = 0.7 * this.#time + 0.3 * time
-    if (this.#time < SLOW_FRAME && (this.#time > FAST_FRAME || scale === 1)) return
-    const wanted = Math.min(1, Math.max(MIN_SCALE, scale * Math.sqrt(TARGET_FRAME / this.#time)))
-    this.#time *= (wanted / scale) ** 2
+    this.#sinceChange++
+    let wanted = scale
+    if (this.#time > SLOW_FRAME) {
+      this.#slowScale = scale
+      wanted = Math.max(MIN_SCALE, scale * Math.sqrt(TARGET_FRAME / this.#time))
+      this.#time *= (wanted / scale) ** 2
+    } else if (this.#sinceChange >= (scale * RAISE < this.#slowScale ? RAISE_AFTER : RETRY_AFTER)) {
+      wanted = Math.min(1, scale * RAISE)
+    }
+    if (wanted === scale) return
     this.#scale = wanted
+    this.#sinceChange = 0
   }
 
   dispose() {
     this.#abort.abort()
   }
 
-  #getPicture() {
+  // The given picture, or a new one if it isn't the size of the canvas.
+  #sized(picture: Picture | undefined): Picture {
     const { width, height } = this.#canvas
-    if (this.#picture?.texture.width === width && this.#picture.texture.height === height) return this.#picture
-    this.#picture?.texture.destroy()
+    if (picture?.texture.width === width && picture.texture.height === height) return picture
+    picture?.texture.destroy()
     const texture = this.#device.createTexture({
       size: [width, height],
       format: navigator.gpu.getPreferredCanvasFormat(),
@@ -345,7 +399,7 @@ export class InsideView {
         { binding: 5, resource: this.#sampler },
       ],
     })
-    return (this.#picture = { texture, bindings })
+    return { texture, bindings }
   }
 
   // Draws the picture at `scale` times the size of the canvas. If given a strip, draws only that
@@ -354,14 +408,14 @@ export class InsideView {
     const encoder = this.#device.createCommandEncoder()
     const [r, g, b] = colors.background
     const clearValue = { r, g, b, a: 1 }
-    const canvas = { view: this.#context.getCurrentTexture().createView(), clearValue, loadOp: 'clear' as const, storeOp: 'store' as const }
     const frames = this.#frames
     if (!this.#bindings || !frames) {
+      const canvas = { view: this.#context.getCurrentTexture().createView(), clearValue, loadOp: 'clear' as const, storeOp: 'store' as const }
       encoder.beginRenderPass({ colorAttachments: [canvas] }).end()
       return encoder
     }
 
-    const picture = this.#getPicture()
+    const picture = scale < 1 ? (this.#moving = this.#sized(this.#moving)) : (this.#still = this.#sized(this.#still))
     const [width, height] = [this.#canvas.width, this.#canvas.height].map(n => Math.ceil(n * scale))
     const f = new Float32Array(UNIFORM_FLOATS)
     const u = new Uint32Array(f.buffer)
@@ -371,12 +425,13 @@ export class InsideView {
     u[10] = this.#loopCount
     u[11] = samples
     f.set(negated(this.#vertex), 12)
-    u[16] = this.#pieceCount
-    u[17] = this.#unfinished
-    f[18] = this.#reach && Math.cosh(this.#reach)
-    const camera = frames.setCamera(this.#pose)
+    u[16] = this.#unfinished
+    f[17] = this.#reach && Math.cosh(this.#reach)
+    u[18] = this.#arcLists
+    const pose = fromLorentz(this.#pose)
+    const camera = frames.setCamera(pose)
     const [frameBuffer, , , , exits, steps, nearby] = this.#buffers
-    this.#device.queue.writeBuffer(frameBuffer, 0, new Float32Array(this.#pose))
+    this.#device.queue.writeBuffer(frameBuffer, 0, new Float32Array(flat(pose)))
     this.#device.queue.writeBuffer(exits, 0, camera.exits)
     this.#device.queue.writeBuffer(steps, 0, camera.steps)
     this.#device.queue.writeBuffer(nearby, 0, camera.ranges)
@@ -395,7 +450,10 @@ export class InsideView {
     pass.setBindGroup(0, this.#bindings)
     pass.draw(3)
     pass.end()
+    // The one from while it was moving stays until there is a whole picture to take its place.
+    if (strip !== undefined && samples < STILL_SAMPLES && strip < this.#strips - 1) return encoder
 
+    const canvas = { view: this.#context.getCurrentTexture().createView(), clearValue, loadOp: 'clear' as const, storeOp: 'store' as const }
     const show = encoder.beginRenderPass({ colorAttachments: [canvas] })
     show.setPipeline(this.#showPipeline)
     show.setBindGroup(0, picture.bindings)
@@ -427,8 +485,8 @@ export class InsideView {
   // The edges of the tree from its middle, one for each isometry. In the quotient they are loops.
   // Going through a face moves an edge to another copy of it, so this finds all of the copies that
   // are in the domain. That includes those with only their side in it, as they are thick.
-  #loops(gens: CMat[], colors: RGB[]): number[][] {
-    const out: number[][] = []
+  #loops(gens: CMat[], colors: RGB[]): ColoredPiece[] {
+    const out: ColoredPiece[] = []
     const base = this.#base!
     let start = apply(lorentz(minv(base)), [0, 0, 0, 1])
     let toDomain: Matrix[] = []
@@ -462,7 +520,7 @@ export class InsideView {
         }
       }
       for (const { p, d, low, high } of copies) {
-        out.push([...negated(p), ...negated(d), ...(colors[2 * index] ?? [0.5, 0.5, 0.5]), LOOP_RADIUS, Math.tanh(low), Math.tanh(high), closest({ p, d, low, high }, LOOP_RADIUS), 0])
+        out.push({ p, d, low: Math.tanh(low), high: Math.tanh(high), radius: LOOP_RADIUS, loop: true, color: colors[2 * index] ?? [0.5, 0.5, 0.5] })
       }
     })
     return out
@@ -497,13 +555,12 @@ export class InsideView {
   }
 
   // The edges of the domain, and the axes of rotations through its faces.
-  #edges(lines: Line[], foreground: RGB): number[][] {
+  #edges(lines: Line[], foreground: RGB): ColoredPiece[] {
     const near = new Set(this.#reach ? this.#faces.slice(0, ROUND_FACES) : this.#faces)
     return lines.filter(l => l.high - l.low >= 1e-3 && l.faces.every(f => near.has(f))).map(({ p, d, low, high, axis }) => {
       const color = axis ? AXIS_COLOR : foreground.map(x => 0.6 * x + 0.2)
       const radius = axis ? 1.3 * EDGE_RADIUS : EDGE_RADIUS
-      const rod = { p, d, low: Math.atanh(Math.max(low - 0.01, -1)), high: Math.atanh(Math.min(high + 0.01, 1)) }
-      return [...negated(p), ...negated(d), ...color, radius, low - 0.01, high + 0.01, closest(rod, radius), 0]
+      return { p, d, low: low - 0.01, high: high + 0.01, radius, loop: false, color: color as RGB }
     })
   }
 
