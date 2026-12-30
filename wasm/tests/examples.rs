@@ -441,6 +441,56 @@ fn near_the_edge() {
     assert!(neither < 36);
 }
 
+/// Going from geometrically finite groups to ones that aren't discrete, what is between
+/// them should look geometrically infinite.
+#[test]
+fn edges_look_infinite() {
+    let riley = |z: C| [m([r(1.), r(1.), r(0.), r(1.)]), M([c(1., 0.), c(0., 0.), z, c(1., 0.)])];
+    // This has 94 faces.
+    assert!(Domain::build(&riley(c(1.51, -1.1671724135))).complete);
+    let mut paths: Vec<(&str, Box<dyn Fn(f64) -> [M; 2] + Send>)> = vec![];
+    for x in [0.2, 0.9, 1.3, 1.51, 2.3, 3.1] {
+        paths.push(("two parabolics", Box::new(move |t| riley(c(x, -4. + 4. * t)))));
+    }
+    for x in [0.1, 0.45, 0.7, 0.93] {
+        paths.push(("maskit", Box::new(move |t| {
+            [M([c(0., -1.) * c(x, 3. - 2. * t), c(0., -1.), c(0., -1.), c(0., 0.)]), m([r(1.), r(2.), r(0.), r(1.)])]
+        })));
+    }
+    for (a, b) in [(c(1.9, 0.4), c(1.6, 0.3)), (c(1.5, 0.1), c(2.4, 0.9)), (c(1.6, 0.2), c(1.7, 0.1))] {
+        paths.push(("punctured torus", Box::new(move |t| grandma(c(3. - 3. * t, 0.) + a.scale(t), c(3. - 3. * t, 0.) + b.scale(t)))));
+    }
+    for (p, q) in [((0.3, 0.2), (0.7, 0.4)), ((0.9, -0.3), (0.2, 0.8)), ((0.1, 0.6), (-0.5, 0.9)), ((0.5, 0.5), (0.4, -0.7))] {
+        let from = schottky();
+        paths.push(("free", Box::new(move |t| {
+            let mix = |a: M, b: [(f64, f64); 4]| M([0, 1, 2, 3].map(|i| a.0[i].scale(1. - t) + c(b[i].0, b[i].1).scale(t)));
+            [mix(from[0], [(1.1, 0.2), p, (0.4, 0.1), (1., 0.)]), mix(from[1], [(0.9, 0.3), (0.2, 0.1), q, (1., -0.2)])]
+        })));
+    }
+    let results: Vec<_> = std::thread::scope(|s| {
+        let threads: Vec<_> = paths.into_iter().map(|(name, f)| s.spawn(move || {
+            let complete = |t: f64| Domain::build(&f(t)).complete;
+            let Some(k) = (1..=100).find(|&k| !complete(k as f64 / 100.)) else { return (name, None) };
+            let (mut inside, mut outside) = ((k - 1) as f64 / 100., k as f64 / 100.);
+            while outside - inside > 1e-11 {
+                let middle = (inside + outside) / 2.;
+                if complete(middle) { inside = middle } else { outside = middle }
+            }
+            let start = Instant::now();
+            let (d, before) = (Domain::build(&f(outside)), Domain::build(&f(inside)));
+            (name, Some((d.guess, d.proof, d.face_count, before.face_count, 500. * start.elapsed().as_secs_f64())))
+        })).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    for (name, result) in &results {
+        let &Some((guess, proof, faces, before, ms)) = result else { panic!("{name} has no edge") };
+        println!("edge of {name}: {guess:?}, {faces} faces, after a domain with {before}, {ms:.0} ms");
+        assert!(proof.is_none() && guess.is_some(), "{name}");
+        // For punctured torus groups the traces can still show that it is finite.
+        assert!(guess != Some(Guess::GeometricallyFinite) || ["maskit", "punctured torus"].contains(name), "{name}");
+    }
+}
+
 #[test]
 fn guesses() {
     let mut seed = 88172645463325252;
@@ -460,8 +510,9 @@ fn guesses() {
             let d = Domain::build(&h);
             count[bin] += 1;
             right[bin] += (d.guess == Some(want)) as usize;
-            less[bin] += (d.guess == Some(vague)) as usize;
-            wrong.extend(d.guess.filter(|&g| g != want && g != vague));
+            let is_vague = |g: Guess| g == vague || g == Guess::GeometricallyInfinite;
+            less[bin] += d.guess.is_some_and(is_vague) as usize;
+            wrong.extend(d.guess.filter(|&g| g != want && !is_vague(g)));
         }
         println!("{name} guess, by size: {count:?} groups, {right:?} right, {less:?} right but vague, wrong: {wrong:?}");
         assert!(right[0] == count[0] && wrong.is_empty(), "{name}");

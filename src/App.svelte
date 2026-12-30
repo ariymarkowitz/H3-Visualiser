@@ -30,8 +30,17 @@
     finite: 'Looks geometrically finite',
     singly: 'Looks singly degenerate',
     doubly: 'Looks doubly degenerate',
-    full: 'Limit set looks like the whole sphere',
-    part: 'Limit set looks like part of the sphere',
+    full: 'Looks geometrically infinite',
+    part: 'Looks geometrically infinite',
+    infinite: 'Looks geometrically infinite',
+  }
+  const guessedLimitSets = {
+    finite: undefined,
+    singly: 'looks like part of the sphere',
+    doubly: 'looks like the whole sphere',
+    full: 'looks like the whole sphere',
+    part: 'looks like part of the sphere',
+    infinite: undefined,
   }
 
   let showDetails = $state(false)
@@ -43,7 +52,11 @@
     if (status.discrete) {
       return [...status.type?.details ?? [], ['Dirichlet domain', status.faces > 0 ? `${status.faces} faces` : 'whole ball']]
     }
-    return [['Dirichlet domain', status.outlined ? `unfinished at ${status.faces} faces` : 'none found']]
+    const limitSet = status.guess && guessedLimitSets[status.guess]
+    return [
+      ...limitSet ? [['Limit set', limitSet] as [string, string]] : [],
+      ['Dirichlet domain', status.outlined ? `unfinished at ${status.faces} faces` : 'none found'],
+    ]
   })
 
   let isoFocus: { id: number; elt: number } | undefined = $state()

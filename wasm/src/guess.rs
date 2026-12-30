@@ -14,6 +14,10 @@
 //! The second test is for any group. As faces are added to the domain, the part of the
 //! sphere inside it shrinks to nothing if the limit set is the whole sphere, or else
 //! to a fundamental domain for the action on the rest of the sphere.
+//!
+//! If neither is clear, that faces keep being found is itself a sign of a geometrically
+//! infinite group. But if the faces leave nothing of the sphere and still
+//! don't fit together, the group is probably not discrete, so there is no guess.
 
 use crate::math::*;
 
@@ -22,10 +26,12 @@ pub enum Guess {
     GeometricallyFinite,
     SinglyDegenerate,
     DoublyDegenerate,
-    /// The limit set is the whole sphere.
+    /// Geometrically infinite, and the limit set is the whole sphere.
     FullLimitSet,
-    /// The limit set isn't the whole sphere.
+    /// Geometrically infinite, and the limit set isn't the whole sphere.
     PartLimitSet,
+    /// Geometrically infinite, with nothing else clear.
+    GeometricallyInfinite,
 }
 
 /// Traces up to this count as small.
@@ -142,13 +148,16 @@ pub fn guess(gens: &[Approx], faces: &[(f64, V3)]) -> Option<Guess> {
         [a, b] => degenerate_ends(a, b),
         _ => None,
     };
-    match (torus, full?) {
-        (Some(0), false) => Some(Guess::GeometricallyFinite),
-        (Some(1), false) => Some(Guess::SinglyDegenerate),
-        (Some(2), true) => Some(Guess::DoublyDegenerate),
-        // The tests disagree.
-        (Some(_), _) => None,
-        (None, true) => Some(Guess::FullLimitSet),
-        (None, false) => Some(Guess::PartLimitSet),
+    if all == 0 {
+        return None;
     }
+    Some(match (torus, full) {
+        (Some(0), Some(false)) => Guess::GeometricallyFinite,
+        (Some(1), Some(false)) => Guess::SinglyDegenerate,
+        (Some(2), Some(true)) => Guess::DoublyDegenerate,
+        (None, Some(true)) => Guess::FullLimitSet,
+        (None, Some(false)) => Guess::PartLimitSet,
+        // It isn't clear, or the tests disagree.
+        _ => Guess::GeometricallyInfinite,
+    })
 }

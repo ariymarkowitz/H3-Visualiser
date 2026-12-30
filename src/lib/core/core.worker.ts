@@ -56,7 +56,7 @@ function run(core: Core, request: Request): TreeResult | DomainResult {
     proof: ([undefined, 'jorgensen', 'rotation'] as const)[core.indiscrete_proof()],
     imprecise: !!core.domain_imprecise(),
     type: name ? { name, details: details.map(d => d.split('\t') as [string, string]) } : undefined,
-    guess: ([undefined, 'finite', 'singly', 'doubly', 'full', 'part'] as const)[core.group_guess()],
+    guess: ([undefined, 'finite', 'singly', 'doubly', 'full', 'part', 'infinite'] as const)[core.group_guess()],
     full: !!core.limit_set_full(),
   }
 }

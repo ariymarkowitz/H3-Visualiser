@@ -26,21 +26,27 @@ const PLANE_EPS: f64 = 1e-10;
 const BALL_EPS: f64 = 1e-8;
 /// Elements moving the origin less than this mean the origin is a bad base point.
 const MIN_COSH: f64 = 1.0 + 2e-4;
-/// Many more than this, and rounding errors in long words can spoil the domain of a
-/// geometrically infinite group.
-const MAX_ACTIVE: usize = 90;
-const MAX_PRODUCTS: usize = 60_000;
-/// Geometrically finite groups take far fewer rounds than this.
-const MAX_ROUNDS: usize = 60;
+/// Geometrically finite groups can have any number of faces, but only have more than this
+/// when they are extremely close to one that isn't. Many more, and rounding errors in long
+/// words can spoil the domain of a geometrically infinite group.
+const MAX_ACTIVE: usize = 250;
+const MAX_PRODUCTS: usize = 400_000;
+const MAX_ROUNDS: usize = 150;
 /// The most copies of D to look for around an edge.
 pub(crate) const MAX_CYCLE: usize = 400;
+/// If the search ends without a domain, the elements with more error than this are not to
+/// be trusted, and it goes back to before they came up. (The bounds on the error are far
+/// above what it really is, so the first polyhedron with more than this many faces is
+/// trusted anyway.)
+const MAX_FACE_ERROR: f64 = 1e-2;
+const TRUSTED_FACES: usize = 90;
 /// With more error than this in the shortened generators, the picture may be right but
 /// nothing is said about the group.
 const MAX_ERROR: f64 = 1e-6;
 /// With more than this, there isn't even a picture.
 const MAX_ROUGH_ERROR: f64 = 1e-3;
 /// Limits on what is sent to the shader.
-const MAX_STEPS: usize = 192;
+const MAX_SHORTCUTS: usize = 100;
 const MAX_POINTS: usize = 64;
 /// How many limit points to choose those from.
 const MAX_CANDIDATES: usize = 2000;
@@ -641,8 +647,16 @@ fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
     let mut complete = false;
     // Whether to try every product, as a last check.
     let mut every = false;
+    // The polyhedron when all its elements could last be trusted.
+    let mut trusted: Option<Vec<Face>> = None;
+    let mut many = false;
     'search: for _ in 0..MAX_ROUNDS {
         let active = poly.active();
+        let first_with_many = !many && active.len() > TRUSTED_FACES;
+        many |= first_with_many;
+        if first_with_many || active.iter().all(|e| e.err <= MAX_FACE_ERROR) {
+            trusted = Some(poly.faces.clone());
+        }
         if active.len() > if proof.get().is_some() { MAX_ROUGH_FACES } else { max_active } {
             break;
         }
@@ -712,6 +726,15 @@ fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
         break;
     }
     drop(add);
+    if !complete {
+        // An element that nearly fixes the origin may also be only error.
+        if fixing.is_some_and(|m| m.err > MAX_FACE_ERROR) {
+            fixing = None;
+        }
+        if let Some(faces) = trusted.filter(|_| poly.active().iter().any(|e| e.err > MAX_FACE_ERROR)) {
+            poly.faces = faces;
+        }
+    }
     let mut active = poly.active();
     active.sort_by(|a, b| a.cosh.total_cmp(&b.cosh));
     let bad_base = fixing.is_some();
@@ -908,7 +931,7 @@ impl Domain {
                 shortcuts.push((e.m, e.word.clone()));
             }
         }
-        let max_steps = if rough { MAX_ROUGH_STEPS } else { MAX_STEPS };
+        let max_steps = if rough { MAX_ROUGH_STEPS } else { face_count + MAX_SHORTCUTS };
         let mut seen: Vec<M> = active.iter().map(|e| e.m).collect();
         'shortcuts: for (m, word) in shortcuts {
             for (mut m, mut word) in [(m.inv(), inverse_word(&word)), (m, word)] {

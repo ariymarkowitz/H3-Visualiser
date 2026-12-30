@@ -51,7 +51,7 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
       If the group looks like one of a known kind, the text says so. This is a guess: a group that is close enough to one of another kind looks the same.
         - If tr[A, B] = -2, as for a punctured torus group, the guess comes from the traces of the simple closed curves on the torus. Each path of curves whose traces stay small leads to a degenerate end of the group, which can have none ('geometrically finite'), one ('singly degenerate') or two ('doubly degenerate').
-        - For other groups, it comes from how much of the sphere is still inside the polyhedron as faces are added. If that shrinks to nothing, the limit set looks like the whole sphere.
+        - Other groups are guessed to be 'geometrically infinite' when faces keep being found until there are 250, or until rounding error gets in the way, with some of the sphere still inside the polyhedron. A geometrically finite group that is extremely close to one that isn't can do this too. 'Details' says whether the limit set looks like the whole sphere, which comes from how fast the part of the sphere inside shrinks as faces are added.
     - The entries of the matrices are so large that rounding error hides the answer. Shorter generators of the same group may work.
 
 - The 'Dirichlet domain' checkbox shows the domain, or the approximate one. It is the set of points at least as close to a base point as to the rest of the base point's orbit, so the group's copies of it fill H3. The base point is the origin, unless some element of the group fixes the origin or nearly does; then another is used. If the limit set is the whole sphere, its visibility must be 'Partial' or 'None' for the domain to be seen.
