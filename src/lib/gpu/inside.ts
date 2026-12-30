@@ -26,6 +26,9 @@ const FRAME_FLOATS = 32
 const EDGE_RADIUS = 0.022
 const LOOP_RADIUS = 0.03
 const ROUND_DISTANCE = 0.8
+// Domains with more faces than this only have round edges up to that distance, as there are too many to
+// check otherwise. So do unfinished ones.
+const MANY_FACES = 30
 const MAX_PIECES = 128
 // An unfinished domain has many small faces far away. Only edges between this many of the nearest
 // ones are round. The others are only drawn as strips on the faces.
@@ -152,9 +155,9 @@ export class InsideView {
   #canvas: HTMLCanvasElement
   #context: GPUCanvasContext
   #layout: GPUBindGroupLayout
-  // For each number of samples, whether the domain is finished or not.
+  // For each number of samples, and kind of domain.
   #pipelines = new Map<string, GPURenderPipeline>()
-  #describePipeline: (samples: number, unfinished: boolean) => GPURenderPipelineDescriptor
+  #describePipeline: (samples: number, unfinished: boolean, many: boolean) => GPURenderPipelineDescriptor
   #showPipeline: GPURenderPipeline
   #sampler: GPUSampler
   // The picture while moving, and the one at full size for when it is still.
@@ -171,6 +174,7 @@ export class InsideView {
   // further than #reach from the middle towards an unfinished place on the sphere.
   #walls: Point[] = []
   #reach = 0
+  #many = false
   #openings: Float32Array = new Float32Array()
   #signs: Sign[] = []
   #signPicture: GPUTexture
@@ -218,17 +222,17 @@ export class InsideView {
       ],
     })
     const layout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] })
-    this.#describePipeline = (samples, unfinished) => ({
+    this.#describePipeline = (samples, unfinished, many) => ({
       layout,
       vertex: { module, entryPoint: 'vertex' },
-      fragment: { module, entryPoint: 'fragment', targets: [{ format }], constants: { SAMPLES: samples, UNFINISHED: +unfinished } },
+      fragment: { module, entryPoint: 'fragment', targets: [{ format }], constants: { SAMPLES: samples, UNFINISHED: +unfinished, MANY_FACES: +many } },
     })
     // These take a while, so they are made ahead of time. It doesn't matter if one fails here, as then it
     // is made when it is needed.
     for (const samples of [1, STILL_SAMPLES]) {
-      for (const unfinished of [false, true]) {
-        device.createRenderPipelineAsync(this.#describePipeline(samples, unfinished))
-          .then(pipeline => this.#pipelines.set(`${samples} ${unfinished}`, pipeline), () => {})
+      for (const [unfinished, many] of [[false, false], [false, true], [true, true]]) {
+        device.createRenderPipelineAsync(this.#describePipeline(samples, unfinished, many))
+          .then(pipeline => this.#pipelines.set(`${samples} ${unfinished} ${many}`, pipeline), () => {})
       }
     }
     this.#showPipeline = device.createRenderPipeline({
@@ -306,6 +310,7 @@ export class InsideView {
     // Only a group that looks geometrically infinite has unfinished places.
     const infinite = this.#unfinished > 0 || this.#walls.length > 0
     this.#reach = infinite ? Math.max(MIN_REACH, ...this.#walls.map(w => Math.asinh(w[3]))) : 0
+    this.#many = infinite || this.#faces.length > MANY_FACES
     this.#signs = !infinite ? [] : findSigns(this.#faces.map(f => f.normal), this.#walls, this.#openings, this.#unfinished, this.#reach)
     // The domain's middle can move when the group changes, but the camera stays where it was.
     if (this.#base && drag === this.#drag) this.#pose = compose(lorentz(mnormalize(mmul(minv(base), this.#base))), this.#pose)
@@ -320,7 +325,7 @@ export class InsideView {
     const pieces = [...loops, ...this.#edges(lines, colors.foreground).sort((a, b) => extent(b)[1] - extent(a)[1])]
     this.#loopCount = loops.length
     const cusps = findCusps(this.#faces, [...this.#faces.map(f => f.normal), ...this.#walls], pieces, v => isUnfinished(this.#openings, this.#unfinished, v))
-    const frames = new Frames(this.#faces, this.#walls, lines, pieces, face => cusps.get(face)!.map(c => c.point), this.#reach ? ROUND_DISTANCE : undefined)
+    const frames = new Frames(this.#faces, this.#walls, lines, pieces, face => cusps.get(face)!.map(c => c.point), this.#many ? ROUND_DISTANCE : undefined)
     this.#frames = frames
     // The planes that meet each face.
     const neighbors: number[] = []
@@ -438,9 +443,9 @@ export class InsideView {
 
   #pipeline(samples: number) {
     const unfinished = this.#reach > 0
-    const key = `${samples} ${unfinished}`
+    const key = `${samples} ${unfinished} ${this.#many}`
     let pipeline = this.#pipelines.get(key)
-    if (!pipeline) this.#pipelines.set(key, (pipeline = this.#device.createRenderPipeline(this.#describePipeline(samples, unfinished))))
+    if (!pipeline) this.#pipelines.set(key, (pipeline = this.#device.createRenderPipeline(this.#describePipeline(samples, unfinished, this.#many))))
     return pipeline
   }
 

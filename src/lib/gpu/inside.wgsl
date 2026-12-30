@@ -122,6 +122,8 @@ struct Piece {
 override SAMPLES: u32 = 1;
 // Whether the domain is unfinished.
 override UNFINISHED: bool = false;
+// Whether it has many small faces, as unfinished ones do.
+override MANY_FACES: bool = false;
 
 const SKY_SIZE = 96.0;
 // These match frames.ts.
@@ -134,10 +136,11 @@ const EDGE_RADIUS = 0.022;
 const BAND = 0.07;
 // Edges further than this many faces away are only drawn as strips on the faces.
 const ROUND_CROSSINGS = 4;
-// Or in an unfinished domain, which has many small faces, those further than this distance. This
-// matches inside.ts.
+// Or in a domain with many small faces, those further than this distance. This matches inside.ts.
 const ROUND_DISTANCE = 0.8;
 const DISTANCE_STEPS = 256.0;
+// Rays that miss the sky by less than this only just miss it, as an angle.
+const GRAZES = 0.01;
 const SKY_EDGE = 0.008;
 const SKY_BAND = 0.045;
 // Outlines blend together where they are only a few times further apart than this, as an angle. It is
@@ -152,9 +155,10 @@ const VISIBILITY_UNFINISHED = 6.0;
 // distance. So how far you can see doesn't depend on how many faces are in the way.
 const TINT = 0.14;
 const DENSITY = 20.0;
-// Rays fade out, and stop when they are this faint. An unfinished domain has so many faces that they
-// stop sooner.
+// Rays fade out, and stop when they are this faint. They stop sooner if there are many faces, and an
+// unfinished domain has the most.
 const FAINT = 0.02;
+const FAINT_MANY = 0.1;
 const FAINT_UNFINISHED = 0.15;
 const AXIS_COLOR = vec3f(1.0, 0.72, 0.1);
 // Matches UNFINISHED_COLOR in faces.ts.
@@ -566,13 +570,17 @@ fn look(offset: vec2f) -> vec3f {
   // How much light gets through what is in front.
   var through = 1.0;
   let count = i32(inside.planeCount);
-  let faint = select(FAINT, FAINT_UNFINISHED, UNFINISHED);
+  // How many faces to draw the outline around the sky on. With many faces, the rest barely show.
+  let rims = select(select(MAX_CROSSINGS, 3, MANY_FACES), 1, UNFINISHED);
+  let faint = select(select(FAINT, FAINT_MANY, MANY_FACES), FAINT_UNFINISHED, UNFINISHED);
 
   // If it ends at a wall, how long the last piece of it is, how directly it meets the wall, and how much
   // of an outline is there.
   var wallAt = -1.0;
   var wallAway = 0.0;
   var wallLine = 0.0;
+  // Whether it only just missed the sky.
+  var grazed = false;
   // Whether it is going down a cusp to the sky.
   var toSky = false;
 
@@ -635,19 +643,19 @@ fn look(offset: vec2f) -> vec3f {
     let spot = sample * exp(travelled) / sky.w;
     let gap = max(sample, OUTLINE_GAP) * exp(travelled) / sky.w;
     let thin = min(1.0, 2.5 * exp(travelled) / sky.w);
-    // How much of the outline around the sky is on the face. An unfinished domain has so many faces that
-    // it is only worth it for the first.
+    // How much of the outline around the sky is on the face.
     var rim = 0.0;
     var missed = false;
     if (hit >= 0) {
       let out = dot(exits[row + hit], E) / sky.w;
+      grazed = MANY_FACES && !UNFINISHED && out < GRAZES * thin;
       // If it misses the sky by less than half its width, it is drawn as the sky. Otherwise it would go
       // very far to get past the face, and be a speck of fog. This isn't for where the ray is so wide that
       // whole faces are that close to the sky.
       // Where the outlines blend together it goes by the same width as they do, so that sharper pictures
       // don't have more fog.
       let misses = gap < 0.05 && out < 0.5 * gap;
-      if (end - begin > 1.5 && (n == 0 || !UNFINISHED)) {
+      if (end - begin > 1.5 && n < rims) {
         rim = smoothstep(1.5, 2.5, end - begin) * covered(out, SKY_EDGE * thin, spot);
       }
       if (misses || rim > 0.0) {
@@ -716,7 +724,7 @@ fn look(offset: vec2f) -> vec3f {
     var u = tanh(min(end, 40.0));
     // The same for how far the edges are round.
     var roundEnd = select(-1.0, 1.0, n < ROUND_CROSSINGS);
-    if (UNFINISHED) { roundEnd = tanh(begin + ROUND_DISTANCE - travelled); }
+    if (MANY_FACES) { roundEnd = tanh(begin + ROUND_DISTANCE - travelled); }
     // How far from the frame it could meet one of those, and a loop.
     let furthestEdge = DISTANCE_STEPS * (acosh(max(0.5 * (E.w + F.w), 1.0)) + max(ROUND_DISTANCE - travelled, 0.0)) + 1.0;
     let furthestLoop = select(1e9, DISTANCE_STEPS * asinh(limit) + 1.0, hit >= 0);
@@ -728,10 +736,10 @@ fn look(offset: vec2f) -> vec3f {
       let away = f32(entry >> 16u);
       let isEdge = i >= inside.loopCount;
       if (isEdge && roundEnd <= start) { break; }
-      if (isEdge && UNFINISHED && away > furthestEdge) { break; }
+      if (isEdge && MANY_FACES && away > furthestEdge) { break; }
       if (!isEdge && away > furthestLoop) { continue; }
       let reach = pieces[i].ends;
-      if (isEdge && !UNFINISHED && reach.w < closest) { break; }
+      if (isEdge && !MANY_FACES && reach.w < closest) { break; }
       if (reach.z > reached || reach.w < closest) { continue; }
       let color = pieces[i].color;
       let radius = color.w;
@@ -987,8 +995,10 @@ fn look(offset: vec2f) -> vec3f {
     through *= 1.0 - alpha;
     // What is left has almost faded out a bit before then, so it can already stop. But the sky down a
     // cusp isn't drawn as being as far away as it is, so rays that get to it have to go on for longer.
-    let seen = select(travelled, min(travelled, max(travelled - log(E.w), 0.0)), toSky);
-    let early = select(1.35, 1.0, between.z < between.w);
+    // It is the same for those that only just missed the sky, as they get to the sky past it.
+    let nearer = max(travelled - log(E.w) - select(0.0, 1.0, grazed), 0.0);
+    let seen = select(travelled, min(travelled, nearer), toSky || grazed);
+    let early = select(1.35, 1.0, grazed || between.z < between.w);
     if (through * fog(seen) < early * faint) { break; }
 
     frame = i32(frames[next].next);
