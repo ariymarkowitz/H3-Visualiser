@@ -31,7 +31,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { Renderer } from './gpu/renderer'
-  import { mId, mpow, type CMat } from './math/math'
+  import { type CMat } from './math/math'
   import { getTheme } from '../style/themes/themes.svelte'
 
   let { depth, gens, rawColors, letterColors, limitSetColor, limitSetVisibility, showDomain, animateIso, onstatus, children }: RendererProps = $props()
@@ -67,10 +67,10 @@
       if (animateIso) {
         t = lastTime === undefined ? 0 : (t + (time - lastTime) / 4000) % 1
         lastTime = time
-        renderer.setTransform(mpow(animateIso, t))
+        renderer.animate(animateIso, t)
       } else if (lastTime !== undefined) {
         lastTime = undefined
-        renderer.setTransform(mId())
+        renderer.animate(undefined)
       }
       renderer.frame(time)
     }

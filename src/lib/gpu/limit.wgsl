@@ -327,7 +327,7 @@ fn fragment(@builtin(position) position: vec4f) -> Sides {
 }
 
 // The limit set can also be stored on a cube map, which is quicker to draw from
-// when only the camera moves. Each texel has the color of its point, and its
+// when only the camera moves, or for the animation. Each texel has the color of its point, and its
 // distance from the limit set in units of this many texels.
 const STORED_RANGE = 24.0;
 
@@ -366,11 +366,14 @@ fn storeFragment(in: FaceVarying) -> @location(0) vec4f {
 }
 
 fn storedSurface(u: vec3f, depth: f32, facing: f32) -> vec4f {
-  let found = textureSampleLevel(stored, stored_sampler, u, 0.0);
+  let s = apply(Mat(limit.startAB, limit.startCD), fromSphere(u));
+  // How much the store is magnified here.
+  let stretch = dot(s, s);
+  let found = textureSampleLevel(stored, stored_sampler, toSphere(s / sqrt(stretch)), 0.0);
   // Too far away for its distance to be known.
   if (found.a > 0.995) { return vec4f(0.0); }
   let texel = 2.0 / f32(textureDimensions(stored).x);
-  return line(found.rgb, found.a * STORED_RANGE * texel / (frame.pixel * depth), u, facing);
+  return line(found.rgb, found.a * STORED_RANGE * texel * stretch / (frame.pixel * depth), u, facing);
 }
 
 @fragment

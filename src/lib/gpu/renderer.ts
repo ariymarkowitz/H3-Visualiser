@@ -1,6 +1,6 @@
 import { CoreWorker, packMatrices, type DomainRequest, type DomainResult, type TreeRequest, type TreeResult } from '../core/core'
 import { lorentz } from '../math/h3-math'
-import { cequal, mId, minv, mmul, mnormalize, type CMat, type Vec3 } from '../math/math'
+import { cequal, cnormsq, mId, minv, mmul, mnormalize, mpow, type CMat, type Vec3 } from '../math/math'
 import { OrbitCamera, TAN_HALF_FOV } from './camera'
 import commonCode from './common.wgsl?raw'
 import domainCode from './domain.wgsl?raw'
@@ -82,13 +82,18 @@ const SETTLE_MS = 120
 const STRIPS = 12
 
 // If the limit set is too slow to draw at full resolution, it is also stored on a
-// cube map, to draw from while the view turns. Its faces are filled in strips, with
-// this many per frame.
+// cube map, to draw from while the view turns. Its faces are filled in strips. The number
+// per frame depends on how long they take, unless the limit set is being worked out for the
+// frame as well.
 const MAX_STORE_SIZE = 1536
 const FACE_STRIPS = 24
 const STORE_STRIPS = 6 * FACE_STRIPS
-const IDLE_STORE_RATE = 4
+const MAX_STORE_RATE = 12
 const MOVING_STORE_RATE = 1
+const ANIMATED_STORE_RATE = 2
+// The animation magnifies parts of the store. So it is also stored as it is at the end, and
+// halfway if needed to keep below this.
+const MAX_STRETCH = 1.7
 
 // If the group isn't discrete, its limit set is drawn from a cube map of where random words
 // lead. This many texels along each side of a face, and this many batches of walks, one per
@@ -160,24 +165,30 @@ export class Renderer {
   #domainWorker = new CoreWorker<DomainRequest, DomainResult>(r => this.#setDomain(r))
 
   #look: Look | undefined
-  // The stored limit set, and how many strips of it are filled.
-  #store: { texture: GPUTexture; view: GPUBindGroup } | undefined
+  // The limit set as moved by each of these isometries is stored. The first is the identity,
+  // and the others are for the animation.
+  #storeMoves: CMat[] = [mId()]
+  // How many strips are filled of each.
+  #stores: ({ texture: GPUTexture; view: GPUBindGroup; strips: number } | undefined)[] = []
   #storeBindings: GPUBindGroup | undefined
-  #storedStrips = 0
+  #storeRate = 4
   #lastDomain = 0
   // The density map, and how many batches of walks are in it.
   #densityMap: { counts: GPUBuffer; texture: GPUTexture; faces: GPUBindGroup; view: GPUBindGroup } | undefined
   #walkBindings: GPUBindGroup | undefined
   #batches = 0
 
+  #animated: CMat | undefined
+  // How far through the animation it is, from 0 to 1.
+  #progress = 0
   #transform: CMat = mId()
-  // Whether #transform moves anything.
-  #moved = false
   #dirty = true
   #scale = 1
   // The most edges to draw while something is moving, and whether any were left out.
   #edgeLimit = START_EDGES
   #edgesCut = false
+  // Of the last frame that the limit set was worked out for.
+  #exactTime = 0
   // Running average.
   #frameTime = TARGET_FRAME
   // Below 1 if the limit set shown isn't exact. It is 0 if it came from the store.
@@ -341,17 +352,28 @@ export class Renderer {
     this.#treeWorker.request({ kind: 'tree', ...group, minSize: MIN_EDGE_SIZE, maxVertices })
   }
 
-  // Moves everything by an isometry. This costs nothing beyond drawing a frame.
-  setTransform(m: CMat) {
-    this.#transform = mnormalize(m)
-    this.#moved = !mId().every((z, i) => cequal(z, m[i]))
+  // Moves everything by m^t, where t goes from 0 to 1. This costs nothing beyond drawing a
+  // frame. If there is no m, everything is put back.
+  animate(m: CMat | undefined, t = 0) {
+    const old = this.#animated
+    if (m !== old && !(m && old?.every((z, i) => cequal(z, m[i])))) {
+      const part = (t: number) => mnormalize(mpow(m!, t))
+      const between = !m ? 0 : stretch(part(0.5)) <= MAX_STRETCH ? 1 : 2
+      this.#storeMoves = [mId(), ...Array.from({ length: between }, (_, i) => part((i + 1) / between))]
+      for (const store of this.#stores.splice(1)) store?.texture.destroy()
+      // What there was time for with nothing moving is too much now.
+      this.#storeRate = ANIMATED_STORE_RATE
+    }
+    this.#animated = m
+    this.#progress = t
+    this.#transform = m ? mnormalize(mpow(m, t)) : mId()
     this.invalidate()
   }
 
   setLook(look: Look) {
     const old = this.#look
     const colors = (l: Look) => JSON.stringify([l.limitSetColor, l.letters, l.foreground])
-    if (!old || colors(old) !== colors(look)) this.#storedStrips = this.#batches = 0
+    if (!old || colors(old) !== colors(look)) this.#clearStored()
     this.#look = look
     this.#device.queue.writeBuffer(this.#axesUniform, 0, new Float32Array(look.axes.flatMap(c => [...c, 1])))
     this.invalidate()
@@ -387,17 +409,18 @@ export class Renderer {
       this.#lastMotion = time
       this.#strips = 0
       if (this.#dense) this.#draw(1, 'density')
-      else if (this.#storeReady()) this.#draw(1, 'stored')
+      else if (this.#bestStore() !== undefined) this.#draw(1, 'stored')
       else this.#draw(this.#scale)
     } else if (this.#dense && this.#batches < DENSITY_BATCHES && this.#look.limitSetVisibility !== 'none') {
       this.#draw(1, 'density')
     } else if ((this.#drawnScale < 1 || this.#edgesCut) && time - this.#lastMotion > SETTLE_MS) {
       if (this.#drawnScale < 1 && this.#strips < STRIPS) this.#drawStrip(this.#strips++)
       else this.#draw(1, 'ready')
-    } else if (this.#storeWanted()) {
+    } else if (this.#storeWanted() !== undefined) {
       const encoder = this.#device.createCommandEncoder()
-      this.#fillStore(encoder, IDLE_STORE_RATE)
-      this.#submit(encoder)
+      const strips = this.#storeRate
+      this.#fillStore(encoder, strips)
+      this.#submit(encoder, time => this.#adaptStore(time, strips))
     }
   }
 
@@ -497,7 +520,7 @@ export class Renderer {
     })
     this.#walkBindings = undefined
     if (this.#dense) this.#setLetters({ buffer: letters, size: result.letters.byteLength })
-    this.#storedStrips = this.#batches = 0
+    this.#clearStored()
     this.#lastDomain = performance.now()
     this.#outlineBindings = this.#device.createBindGroup({
       layout: this.#domainLayout,
@@ -615,7 +638,8 @@ export class Renderer {
     })
   }
 
-  #writeUniforms(look: Look, scale: number) {
+  // If given a store, the limit set is drawn from there.
+  #writeUniforms(look: Look, scale: number, stored?: number) {
     const queue = this.#device.queue
     const { width, height } = this.#canvas
     const { right, up, forward, position, distance, height: above } = this.camera
@@ -637,7 +661,8 @@ export class Renderer {
 
     const domain = this.#domain
     if (!domain) return
-    const toDomain = this.#writeLimit(this.#limitUniform, look, domain, this.#transform, scale)
+    const toDomain = mmul(this.#transform, this.#base)
+    this.#writeLimit(this.#limitUniform, look, domain, stored === undefined ? toDomain : mmul(this.#transform, minv(this.#storeMoves[stored])), scale)
 
     if (look.domain) {
       queue.writeBuffer(this.#domainUniform, 0, new Float32Array([...lorentz(toDomain), ...look.domain, DOMAIN_OPACITY]))
@@ -650,14 +675,17 @@ export class Renderer {
     queue.writeBuffer(this.#lookUniforms.front, 0, new Float32Array([front, 1, scale]))
   }
 
-  // Returns the isometry taking the domain to where it is drawn.
-  #writeLimit(buffer: GPUBuffer, look: Look, domain: DomainResult, transform: CMat, scale: number): CMat {
+  // The change of base point: the domain is moved by this to fit the group.
+  get #base(): CMat {
+    const b = this.#domain!.base
+    return [0, 2, 4, 6].map(i => ({ re: b[i], im: b[i + 1] })) as CMat
+  }
+
+  // Given the isometry taking the domain, or the store, to where it is drawn.
+  #writeLimit(buffer: GPUBuffer, look: Look, domain: DomainResult, moved: CMat, scale: number) {
     const l = new Float32Array(LIMIT_FLOATS)
     const u = new Uint32Array(l.buffer)
-    const b = domain.base
-    const base = [0, 2, 4, 6].map(i => ({ re: b[i], im: b[i + 1] })) as CMat
-    const toDomain = mmul(transform, base)
-    l.set(minv(toDomain).flatMap(z => [z.re, z.im]), 0)
+    l.set(minv(moved).flatMap(z => [z.re, z.im]), 0)
     for (let i = 0; i < 4; i++) l.set(logLight(look.letters[i] ?? look.foreground), 8 + 4 * i)
     const pointCount = domain.points.byteLength / 16
     u[24] = domain.steps.byteLength / 64
@@ -671,7 +699,6 @@ export class Renderer {
     // Groups that look infinite are drawn just like the finite ones close to them.
     u[31] = domain.complete || domain.guess ? 96 : 24
     this.#device.queue.writeBuffer(buffer, 0, l)
-    return toDomain
   }
 
   // Texels along each side of a face of the store.
@@ -680,26 +707,51 @@ export class Renderer {
     return Math.min(MAX_STORE_SIZE, 256 * Math.ceil(Math.min(width, height) / 256))
   }
 
-  // Whether to carry on filling the store.
-  #storeWanted(): boolean {
-    return this.#scale < 1 && !this.#dense && !this.#moved && this.#storedStrips < STORE_STRIPS && !!this.#storeBindings
-      && this.#look!.limitSetVisibility !== 'none'
-      // The group may be about to change again.
-      && performance.now() - this.#lastDomain > SETTLE_MS
+  #clearStored() {
+    for (const store of this.#stores) if (store) store.strips = 0
+    this.#batches = 0
   }
 
-  // Whether the store can be drawn from, and is sharper than the limit set would be
-  // if it was worked out in the time there is.
-  #storeReady(): boolean {
-    if (this.#moved || !this.#store || this.#storedStrips < STORE_STRIPS) return false
+  // Whether the limit set takes too long to work out for every frame.
+  get #slow(): boolean {
+    return this.#scale < 1 || this.#exactTime > SLOW_FRAME
+  }
+
+  // Which store to carry on filling, if any.
+  #storeWanted(): number | undefined {
+    if (!this.#slow || this.#dense || !this.#storeBindings || this.#look!.limitSetVisibility === 'none') return undefined
+    // The group may be about to change again.
+    if (performance.now() - this.#lastDomain <= SETTLE_MS) return undefined
+    const strips = this.#storeMoves.map((_, i) => this.#stores[i]?.strips ?? 0)
+    const unfinished = [...strips.keys()].filter(i => strips[i] < STORE_STRIPS)
+    // One that is started, or else the next that the animation comes to.
+    return unfinished.find(i => strips[i] > 0)
+      ?? unfinished.find(i => i >= this.#progress * (this.#storeMoves.length - 1))
+      ?? unfinished[0]
+  }
+
+  // The store that needs the least magnifying, if it is sharper than the limit set would be
+  // if it was worked out in the time there is. The animation only magnifies small parts of it
+  // much, and does without that while the other stores are filled, to keep moving smoothly.
+  #bestStore(): number | undefined {
+    if (!this.#slow) return undefined
+    const ready = [...this.#storeMoves.keys()].filter(i => this.#stores[i]?.strips === STORE_STRIPS)
+    const stretches = this.#storeMoves.map(move => stretch(mmul(this.#transform, minv(move))))
+    const best = ready.sort((i, j) => stretches[i] - stretches[j])[0]
+    if (best === undefined) return undefined
     const pixel = ((2 * TAN_HALF_FOV) / this.#canvas.height) * this.camera.height
-    return this.#scale < 1 && (pixel * this.#store.texture.width) / 2 >= this.#scale
+    const magnified = ready.length < this.#storeMoves.length || stretches[best] <= MAX_STRETCH ? 1 : stretches[best]
+    // At the lowest resolution it can still be too slow, so then the store can be less sharp.
+    const least = this.#scale > MIN_SCALE ? this.#scale : MIN_SCALE / 2
+    return (pixel * this.#stores[best]!.texture.width) / 2 / magnified >= least ? best : undefined
   }
 
   #fillStore(encoder: GPUCommandEncoder, strips: number) {
+    const index = this.#storeWanted()!
     const size = this.#storeSize
-    if (this.#store?.texture.width !== size) {
-      this.#store?.texture.destroy()
+    let store = this.#stores[index]
+    if (store?.texture.width !== size) {
+      store?.texture.destroy()
       const texture = this.#cubeMap(size)
       const view = this.#bind(this.#storedPipeline, 0, {
         0: this.#frameUniform,
@@ -707,18 +759,17 @@ export class Renderer {
         4: texture.createView({ dimension: 'cube' }),
         5: this.#sampler,
       })
-      this.#store = { texture, view }
-      this.#storedStrips = 0
+      store = this.#stores[index] = { texture, view, strips: 0 }
     }
-    if (this.#storedStrips === 0) this.#writeLimit(this.#storeUniform, this.#look!, this.#domain!, mId(), 1)
-    const end = Math.min(this.#storedStrips + strips, STORE_STRIPS)
-    for (; this.#storedStrips < end; this.#storedStrips++) {
-      const face = Math.floor(this.#storedStrips / FACE_STRIPS)
-      const strip = this.#storedStrips % FACE_STRIPS
+    if (store.strips === 0) this.#writeLimit(this.#storeUniform, this.#look!, this.#domain!, mmul(this.#storeMoves[index], this.#base), 1)
+    const end = Math.min(store.strips + strips, STORE_STRIPS)
+    for (; store.strips < end; store.strips++) {
+      const face = Math.floor(store.strips / FACE_STRIPS)
+      const strip = store.strips % FACE_STRIPS
       const [top, bottom] = [strip, strip + 1].map(i => Math.round((size * i) / FACE_STRIPS))
       const pass = encoder.beginRenderPass({
         colorAttachments: [{
-          view: faceView(this.#store.texture, face),
+          view: faceView(store.texture, face),
           loadOp: strip === 0 ? 'clear' : 'load',
           storeOp: 'store',
         }],
@@ -751,7 +802,7 @@ export class Renderer {
       }
       const [pipeline, bindings] = {
         exact: [this.#limitPipeline, this.#limitBindings] as const,
-        stored: [this.#storedPipeline, this.#store?.view] as const,
+        stored: [this.#storedPipeline, this.#stores[this.#bestStore() ?? 0]?.view] as const,
         density: [this.#densityPipelines.draw, this.#densityMap?.view] as const,
       }[source]
       pass.setPipeline(pipeline)
@@ -791,7 +842,7 @@ export class Renderer {
     const device = this.#device
     const targets = this.#getTargets()
     this.#drawnScale = source === 'stored' ? 0 : scale
-    this.#writeUniforms(look, scale)
+    this.#writeUniforms(look, scale, source === 'stored' ? this.#bestStore() : undefined)
     const encoder = device.createCommandEncoder()
 
     const tree = this.#treeBindings
@@ -812,7 +863,11 @@ export class Renderer {
 
     if (source === 'density' && this.#batches < DENSITY_BATCHES && look.limitSetVisibility !== 'none') this.#fillDensity(encoder)
     if (source !== 'ready') this.#drawLimit(encoder, scale, source)
-    if (source === 'exact' && this.#storeWanted()) this.#fillStore(encoder, MOVING_STORE_RATE)
+    let strips = 0
+    if ((source === 'exact' || source === 'stored') && this.#storeWanted() !== undefined) {
+      strips = source === 'stored' ? this.#storeRate : this.#animated ? ANIMATED_STORE_RATE : MOVING_STORE_RATE
+      this.#fillStore(encoder, strips)
+    }
 
     const [r, g, b] = look.background
     const pass = encoder.beginRenderPass({
@@ -860,14 +915,23 @@ export class Renderer {
     pass.end()
 
     this.#submit(encoder, time => {
+      if (source === 'stored' && strips > 0) return this.#adaptStore(time, strips)
       const current = this.#tree?.edges === all && edges === Math.min(all, this.#edgeLimit)
       if (source !== 'ready' && current && (source !== 'exact' || scale === this.#scale)) this.#adapt(time, edges, all, source === 'exact')
     })
   }
 
+  // Changes how fast the stores are filled, from the time taken by a frame with this many strips.
+  #adaptStore(time: number, strips: number) {
+    if (strips !== this.#storeRate) return
+    if (time > SLOW_FRAME) this.#storeRate = Math.max(1, Math.floor((strips * TARGET_FRAME) / time))
+    else if (time < FAST_FRAME) this.#storeRate = Math.min(MAX_STORE_RATE, strips + 1)
+  }
+
   // Changes how much is drawn while moving, from the time taken by a frame with this many of
   // all the edges. The resolution only matters if the limit set was worked out for it.
   #adapt(time: number, edges: number, all: number, exact: boolean) {
+    if (exact) this.#exactTime = time
     const average = (this.#frameTime = 0.85 * this.#frameTime + 0.15 * time)
     let scale = this.#scale
     let limit = this.#edgeLimit
@@ -886,6 +950,13 @@ export class Renderer {
     // Starting between the two limits, so it takes several frames to change again.
     this.#frameTime = TARGET_FRAME
   }
+}
+
+// The most that a determinant 1 matrix magnifies any part of the sphere: e^d if it moves the
+// centre of the ball by d.
+function stretch(m: CMat): number {
+  const cosh = Math.max(1, m.reduce((sum, z) => sum + cnormsq(z), 0) / 2)
+  return cosh + Math.sqrt(cosh * cosh - 1)
 }
 
 function faceView(cube: GPUTexture, face: number): GPUTextureView {
