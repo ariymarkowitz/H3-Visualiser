@@ -47,6 +47,7 @@
     jorgensen: 'breaks Jørgensen’s inequality',
     rotation: 'has a rotation of infinite order',
     translations: 'has translations with no common divisor',
+    'fixed point': 'has arbitrarily short translations',
   }
 
   let showDetails = $state(false)

@@ -14,6 +14,12 @@
 //! A rotation of infinite order is also proof. So are two translations along the same axis
 //! with lengths that aren't multiples of a common length, or the same for parabolics.
 //!
+//! The inequality says nothing about elements with a common fixed point. But if they have
+//! only one, their commutator is a translation fixing it. If one of them scales the
+//! translations, its powers take that one to ones as short as you like. If it turns them,
+//! they are a lattice in the plane, or on a line, with that symmetry. So in a discrete group
+//! each element is parabolic, or a rotation of order 2, 3, 4 or 6: tr² is 0, 1, 2, 3 or 4.
+//!
 //! Rounding error can look like either, as discrete groups have plenty of parabolic
 //! elements and of words that cancel to the identity. So every element comes with a
 //! bound on its error, and must be proof even with that much error.
@@ -41,6 +47,8 @@ pub enum Proof {
     Rotation,
     /// Two translations have no common divisor.
     Translations,
+    /// Two elements have one common fixed point, and one of them can't in a discrete group.
+    FixedPoint,
 }
 
 fn is_infinite_rotation(g: &Approx) -> bool {
@@ -152,6 +160,23 @@ pub fn product(letters: &[M], word: &[u8]) -> Approx {
     Approx { m, err: if err < 1e-3 { 2.0 * err } else { f64::INFINITY } }
 }
 
+/// Whether the elements have just one common fixed point, and the first is of a kind that
+/// can't have that in a discrete group.
+fn scales_or_turns_translations(a: &Approx, b: &Approx) -> bool {
+    let commutator = a.mul(b).mul(&a.inv()).mul(&b.inv());
+    let trace = a.m.trace();
+    let size = |z: C| z.norm_sq().sqrt();
+    // Scaling by 1 + x only changes tr² by x², so parabolics are held to a smaller margin.
+    let allowed = |k: usize| {
+        let margin = if k == 4 { 1e-6 * MARGIN } else { MARGIN };
+        size(trace * trace - c(k as f64, 0.0)) <= margin + 4.0 * a.err * (size(trace) + a.err)
+    };
+    commutator.err < 1e-9
+        && size(commutator.m.trace() - c(2.0, 0.0)) <= 2.0 * commutator.err
+        && !commutator.m.is_identity(MARGIN + commutator.err)
+        && !(0..=4).any(allowed)
+}
+
 /// The words up to a length in the generators, which should include inverses.
 fn words(gens: &[Approx], longest: usize) -> Vec<Approx> {
     let mut words: Vec<(Approx, usize)> = gens.iter().enumerate().map(|(i, g)| (*g, i)).collect();
@@ -183,5 +208,8 @@ pub fn find_proof(gens: &[Approx], elements: &[Approx]) -> Option<Proof> {
 
 /// Looks for a proof using words in the generators.
 pub fn find_proof_in_words(gens: &[Approx]) -> Option<Proof> {
+    if gens.iter().any(|a| gens.iter().any(|b| scales_or_turns_translations(a, b))) {
+        return Some(Proof::FixedPoint);
+    }
     find_proof(gens, &words(gens, LONG))
 }

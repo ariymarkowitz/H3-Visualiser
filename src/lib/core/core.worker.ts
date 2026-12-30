@@ -58,7 +58,7 @@ function run(core: Core, request: Request): TreeResult | DomainResult {
     base: Array.from(new Float32Array(read(core.base_ptr(), 32))),
     faceCount: core.face_count(),
     complete: !!core.domain_complete(),
-    proof: ([undefined, 'jorgensen', 'rotation', 'translations'] as const)[core.indiscrete_proof()],
+    proof: ([undefined, 'jorgensen', 'rotation', 'translations', 'fixed point'] as const)[core.indiscrete_proof()],
     imprecise: !!core.domain_imprecise(),
     type: name ? { name, details: details.map(d => d.split('\t') as [string, string]) } : undefined,
     guess: ([undefined, 'finite', 'singly', 'doubly', 'full', 'part', 'infinite'] as const)[core.group_guess()],

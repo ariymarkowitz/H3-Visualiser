@@ -388,6 +388,35 @@ fn translations() {
     }
 }
 
+/// Elements with a common fixed point, which Jørgensen's inequality says nothing about.
+#[test]
+fn common_fixed_points() {
+    let t = |x: f64, y: f64| m([r(1.), (x, y), r(0.), r(1.)]);
+    let turn = |angle: f64, scale: f64| m([(scale * angle.cos(), scale * angle.sin()), (0., -1.), r(0.), r(1.)]);
+    let k = m([(1., 0.5), r(0.3), (0.2, -0.4), (1., 0.1)]).normalized().unwrap();
+    let dense = Some(Proof::FixedPoint);
+    let order = |n: f64| [turn(2.0 * PI / n, 1.), t(2., 0.)];
+    for (name, g, proof, complete) in [
+        ("scaling", [m([(1.5423960883496548, 0.8824890417986753), (0., -1.), r(0.), r(1.)]), t(2., 0.)], dense, false),
+        ("scaling by a little", [turn(0., 1.001), t(2., 0.)], dense, false),
+        ("both scaling", [turn(0.3, 1.5), m([r(3.), r(1.), r(0.), r(1.)])], dense, false),
+        ("order 5", order(5.), dense, false),
+        ("order 7", order(7.), dense, false),
+        ("order 2", order(2.), None, true),
+        ("order 3", order(3.), None, true),
+        ("order 4", order(4.), None, true),
+        ("order 6", order(6.), None, true),
+        ("same axis", [m([r(2.), r(0.), r(0.), r(1.)]), m([r(4.), r(0.), r(0.), r(1.)])], None, true),
+    ] {
+        for (moved, g) in [("", g), (", moved", g.map(|x| k.mul(&x).mul(&k.inv())))] {
+            let start = Instant::now();
+            let d = Domain::build(&g);
+            println!("fixed point: {name}{moved}: {:?}, {} faces, {:.1} ms", d.proof, d.face_count, 1e3 * start.elapsed().as_secs_f64());
+            assert_eq!((d.proof, d.complete), (proof, complete), "{name}{moved}");
+        }
+    }
+}
+
 /// The distances drawn should be about right close to the edge, where the domain has many
 /// faces and the gaps in the limit set are small.
 #[test]

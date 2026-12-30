@@ -50,7 +50,7 @@ export interface DomainResult {
   complete: boolean
   // Proof that the group isn't discrete, if one was found: a pair of elements that
   // breaks Jørgensen's inequality, or a rotation of infinite order.
-  proof: 'jorgensen' | 'rotation' | 'translations' | undefined
+  proof: 'jorgensen' | 'rotation' | 'translations' | 'fixed point' | undefined
   // Whether there is too much rounding error to say anything about the group.
   imprecise: boolean
   // What kind of group it is, if a domain was found: the rough type, and the labels and
