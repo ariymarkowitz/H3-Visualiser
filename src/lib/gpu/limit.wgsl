@@ -51,8 +51,10 @@ struct Limit {
 @group(0) @binding(2) var<storage, read> steps: array<Step>;
 @group(0) @binding(3) var<storage, read> points: array<vec4f>;
 @group(0) @binding(6) var<storage, read> words: array<u32>;
+// How many letters cancel between the words of each pair of faces, 16 bits each.
+@group(0) @binding(7) var<storage, read> cancellations: array<u32>;
 // Which steps to try in each cell of a grid on the sphere. See `grid` in domain.rs.
-@group(0) @binding(7) var<storage, read> grid: array<u32>;
+@group(0) @binding(8) var<storage, read> grid: array<u32>;
 
 fn cmul(a: vec2f, b: vec2f) -> vec2f {
   return vec2f(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
@@ -135,7 +137,13 @@ fn append(product: ptr<function, Product>, step: u32) {
     let gone = before.z - last.end;
     let most = min(last.end - last.start, next.z - start);
     let known = min(most, min(max(before.w >> 16u, gone) - gone, max(next.w & 0xffffu, start) - start));
-    let n = matching(before.y, gone, next.x, start, known);
+    var n = 0u;
+    if (gone == 0u && start == 0u && last.step < limit.faceCount && step < limit.faceCount) {
+      let pair = last.step * limit.faceCount + step;
+      n = min(known, (cancellations[pair >> 1u] >> (16u * (pair & 1u))) & 0xffffu);
+    } else {
+      n = matching(before.y, gone, next.x, start, known);
+    }
     if (n == known && known < most) {
       (*product).frozen = true;
       return;

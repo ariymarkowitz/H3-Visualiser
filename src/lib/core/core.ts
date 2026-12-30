@@ -34,6 +34,8 @@ export interface DomainResult {
   steps: ArrayBuffer
   // The words of the steps.
   words: ArrayBuffer
+  // How much the words of each pair of faces cancel.
+  cancellations: ArrayBuffer
   // Which steps to try where.
   grid: ArrayBuffer
   points: ArrayBuffer

@@ -18,7 +18,7 @@ use crate::discrete::{breaks_jorgensen, find_proof, find_proof_in_words, Proof};
 use crate::guess::{guess, Guess};
 use crate::math::*;
 use crate::tree::symmetric_generators;
-use crate::word::{Packed, Word};
+use crate::word::{cancellations, Packed, Word};
 use std::{cell::Cell, collections::HashSet, f64::consts::PI};
 
 const PLANE_EPS: f64 = 1e-10;
@@ -550,6 +550,8 @@ pub struct Domain {
     pub face_count: usize,
     /// The letters of the steps' words, two bits each.
     pub words: Vec<u32>,
+    /// How much the words of each pair of faces cancel.
+    pub cancellations: Vec<u32>,
     /// Which steps to try where.
     pub grid: Vec<u32>,
     /// Spinors of limit points. One of them is about as close as any to each point of D.
@@ -1066,6 +1068,7 @@ impl Domain {
 
         Domain {
             grid: grid(&steps, face_count),
+            cancellations: cancellations(&words.0, &steps[..face_count].iter().map(|s| s.word).collect::<Vec<_>>()),
             steps,
             words: words.0,
             face_count,

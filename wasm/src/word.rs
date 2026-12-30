@@ -85,6 +85,31 @@ impl Packed {
     }
 }
 
+/// How many letters cancel in the product of each pair of words, as far as is known. Each
+/// is given as by `Packed::add`. For the i-th and j-th of n, it is number i * n + j, at 16
+/// bits each.
+pub fn cancellations(words: &[u32], refs: &[[u32; 4]]) -> Vec<u32> {
+    let mut out = vec![0u32; (refs.len() * refs.len()).div_ceil(2)];
+    for (i, a) in refs.iter().enumerate() {
+        for (j, b) in refs.iter().enumerate() {
+            let most = (a[3] >> 16).min(b[3] & 0xffff);
+            let (x, y) = (&words[a[1] as usize..], &words[b[0] as usize..]);
+            let mut n = 0;
+            while n < most {
+                let differ = x[n as usize / 16] ^ y[n as usize / 16];
+                if differ != 0 {
+                    n += differ.trailing_zeros() / 2;
+                    break;
+                }
+                n += 16;
+            }
+            let k = i * refs.len() + j;
+            out[k / 2] |= n.min(most) << (16 * (k % 2));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +148,9 @@ mod tests {
             assert!(back.starts_with(word.inverse().start()));
             let whole = |w: &(Word, Vec<u8>)| w.0.start().len() == w.1.len();
             assert!(!whole(&a) || !whole(&b) || plain.len() > KNOWN || word.start() == plain);
+            let mut packed = Packed::default();
+            let refs = [packed.add(&a.0), packed.add(&b.0)];
+            assert_eq!(cancellations(&packed.0, &refs)[0] >> 16, gone as u32);
             words.push((word.inverse(), back));
             words.push((word, plain));
         }
