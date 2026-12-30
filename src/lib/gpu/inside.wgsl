@@ -972,7 +972,8 @@ fn look(offset: vec2f) -> vec3f {
     alpha = max(alpha, 1.0 - exp(-TINT * passed));
     color += through * alpha * mix(inside.background, paint, clear);
     through *= 1.0 - alpha;
-    if (through * fog(travelled) < faint) { break; }
+    // What is left has almost faded out a bit before then, so it can already stop.
+    if (through * fog(travelled) < 1.35 * faint) { break; }
 
     frame = i32(frames[next].next);
     if (frame == next) {
