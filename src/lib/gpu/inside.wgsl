@@ -78,6 +78,8 @@ struct Step {
   toFace: mat2x4f,
   // The nearest frame of that face, or -1 if there is no way through.
   face: f32,
+  // How wide the outline around the sky is beside it, as an angle.
+  band: f32,
 }
 
 // A piece of a loop, or an edge or axis, inside the domain.
@@ -141,8 +143,8 @@ const ROUND_DISTANCE = 0.8;
 const DISTANCE_STEPS = 256.0;
 // Rays that miss the sky by less than this only just miss it, as an angle.
 const GRAZES = 0.01;
+// The line around the sky, or less where the outline that it is in is narrow.
 const SKY_EDGE = 0.008;
-const SKY_BAND = 0.045;
 // Outlines blend together where they are only a few times further apart than this, as an angle. It is
 // about a pixel while moving, and doesn't change for the sharper picture after that, so that they look
 // the same.
@@ -648,6 +650,7 @@ fn look(offset: vec2f) -> vec3f {
     var missed = false;
     if (hit >= 0) {
       let out = dot(exits[row + hit], E) / sky.w;
+      let rimWidth = min(SKY_EDGE, 0.4 * steps[row + hit].band) * thin;
       grazed = MANY_FACES && !UNFINISHED && out < GRAZES * thin;
       // If it misses the sky by less than half its width, it is drawn as the sky. Otherwise it would go
       // very far to get past the face, and be a speck of fog. This isn't for where the ray is so wide that
@@ -656,7 +659,7 @@ fn look(offset: vec2f) -> vec3f {
       // don't have more fog.
       let misses = gap < 0.05 && out < 0.5 * gap;
       if (end - begin > 1.5 && n < rims) {
-        rim = smoothstep(1.5, 2.5, end - begin) * covered(out, SKY_EDGE * thin, spot);
+        rim = smoothstep(1.5, 2.5, end - begin) * covered(out, rimWidth, spot);
       }
       if (misses || rim > 0.0) {
         // It is only beside the sky if it is further inside every other face than it is outside this one.
@@ -666,7 +669,7 @@ fn look(offset: vec2f) -> vec3f {
         }
         second /= sky.w;
         // This half of the outline fades out where the sky is too narrow to see between the outlines.
-        rim *= smoothstep(0.5, 3.0, -second / max(gap, 2.0 * SKY_EDGE * thin));
+        rim *= smoothstep(0.5, 3.0, -second / max(gap, 2.0 * rimWidth));
         let detail = smoothstep(0.5, 3.0, -(second + out) / gap);
         if (misses && second + out < 0.0 && out < 0.5 * mix(gap, spot, detail)) {
           hit = -1;
@@ -825,8 +828,10 @@ fn look(offset: vec2f) -> vec3f {
       // between the faces they cover, so they blend into an even color.
       let across = max(-(edge + second), 1e-9);
       let detail = smoothstep(0.5, 3.0, across / gap);
-      let band = mix(min(2.0 * SKY_BAND * thin / across, 1.0), covered(edge, SKY_BAND * thin, spot), detail);
-      let line = mix(min(2.0 * SKY_EDGE * thin / across, 1.0), covered(edge, SKY_EDGE * thin, spot), detail);
+      let wide = steps[row + closestFace].band * thin;
+      let band = mix(min(2.0 * wide / across, 1.0), covered(edge, wide, spot), detail);
+      let narrow = min(SKY_EDGE * thin, 0.4 * wide);
+      let line = mix(min(2.0 * narrow / across, 1.0), covered(edge, narrow, spot), detail);
       var paint = skyColor(v);
       let face = i32(steps[row + closestFace].face);
       let other = i32(steps[row + secondFace].face);

@@ -258,10 +258,13 @@ export class Frames {
   #into: ({ frame: number; at: Point; entries: number[] }[] | undefined)[]
   #pieces: Piece[]
   #sorted: boolean
+  // How wide the outline that each face has around the sky is.
+  #bands: number[]
 
   // `ends` are the points at infinity in cusps that each face goes into without any edges.
   // `reach` is how far edges are seen from, if there is a limit.
-  constructor(faces: Face[], walls: Point[], lines: Line[], pieces: Piece[], ends: (face: Face) => Point[], reach?: number) {
+  constructor(faces: Face[], walls: Point[], lines: Line[], pieces: Piece[], ends: (face: Face) => Point[], bands: number[], reach?: number) {
+    this.#bands = bands
     this.#planes = [...faces.map(f => f.normal), ...walls]
     this.#pieces = pieces
     this.#sorted = !!reach
@@ -426,6 +429,7 @@ export class Frames {
       const to = STEP_FLOATS * (row * count + k)
       const into = this.#into[i]?.reduce((a, b) => (product(b.at, t) > product(a.at, t) ? b : a))
       steps[to + 8] = into ? into.frame : -1
+      steps[to + 9] = this.#bands[i] ?? 0
       if (!into) return
       // The inverse of the face's frame, times this one.
       const f = into.entries
