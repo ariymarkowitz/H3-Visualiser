@@ -4,6 +4,7 @@ import { cconj, cmul, cnorm, cnormsq, csqrt, csub, det, minv, mmul, mnormalize, 
 import { apply, AXIS_COLOR, column, compose, domainLines, negated, plus, product, readFaces, times, turns, wordColor, type Face, type Line, type Matrix, type Point, type Rod } from './faces'
 import { findCusps, type Cusp } from './cusps'
 import { flat, Frames, fromLorentz, isUnfinished, nearestArcs, seenFrom, toPair, type Piece } from './frames'
+import { findSigns, MOST_SIGNS, signTexture, type Sign } from './signs'
 import insideCode from './inside.wgsl?raw'
 import type { RGB } from './renderer'
 
@@ -19,7 +20,7 @@ interface Colors {
 }
 
 const TAN_HALF_FOV = 0.8
-const UNIFORM_FLOATS = 20
+const UNIFORM_FLOATS = 20 + 12 * MOST_SIGNS
 const FRAME_FLOATS = 32
 // These three match inside.wgsl.
 const EDGE_RADIUS = 0.022
@@ -168,6 +169,9 @@ export class InsideView {
   #walls: Point[] = []
   #reach = 0
   #openings: Float32Array = new Float32Array()
+  #signs: Sign[] = []
+  #signPicture: GPUTexture
+  #signSampler: GPUSampler
   #unfinished = 0
   #base: CMat | undefined
   #vertex: Point = [0, 0, 0, 1]
@@ -211,6 +215,8 @@ export class InsideView {
       fragment: { module, entryPoint: 'show', targets: [{ format }] },
     })
     this.#sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
+    this.#signSampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear' })
+    this.#signPicture = signTexture(device)
     this.#uniform = device.createBuffer({ size: 4 * UNIFORM_FLOATS, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     this.#sky = device.createBuffer({ size: 4 * SKY_SIZE ** 2, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
 
@@ -276,6 +282,7 @@ export class InsideView {
     this.#openings = new Float32Array(domain.openings)
     this.#unfinished = domain.unfinished
     this.#reach = domain.complete ? 0 : Math.max(MIN_REACH, ...this.#walls.map(w => Math.asinh(w[3])))
+    this.#signs = domain.complete ? [] : findSigns(this.#faces.map(f => f.normal), this.#walls, this.#openings, this.#unfinished, this.#reach)
     // The domain's middle can move when the group changes, but the camera stays where it was.
     if (this.#base && drag === this.#drag) this.#pose = compose(lorentz(mnormalize(mmul(minv(base), this.#base))), this.#pose)
     this.#base = base
@@ -327,7 +334,11 @@ export class InsideView {
     const bound = { 0: this.#uniform, 1: frameBuffer, 2: pieceBuffer, 3: this.#sky, 6: openingBuffer, 7: neighborBuffer, 8: exits, 9: steps, 10: nearby }
     this.#bindings = this.#device.createBindGroup({
       layout: this.#pipeline.getBindGroupLayout(0),
-      entries: Object.entries(bound).map(([binding, buffer]) => ({ binding: +binding, resource: { buffer } })),
+      entries: [
+        ...Object.entries(bound).map(([binding, buffer]) => ({ binding: +binding, resource: { buffer } })),
+        { binding: 11, resource: this.#signPicture.createView() },
+        { binding: 12, resource: this.#signSampler },
+      ],
     })
   }
 
@@ -427,6 +438,8 @@ export class InsideView {
     u[16] = this.#unfinished
     f[17] = this.#reach && Math.cosh(this.#reach)
     u[18] = this.#arcLists
+    u[19] = this.#signs.length
+    this.#signs.forEach(({ place, toSign, size }, i) => f.set([...toSign, size, Math.cosh(Math.max(Math.acosh(place[3]) - 2 * size, 0))], 20 + 12 * i))
     const pose = fromLorentz(this.#pose)
     const camera = frames.setCamera(pose)
     const [frameBuffer, , , , exits, steps, nearby] = this.#buffers

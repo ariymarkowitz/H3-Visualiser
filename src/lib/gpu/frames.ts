@@ -167,16 +167,26 @@ const arcCells = makeCells(ARC_GRID)
 // Whether a direction is towards an unfinished opening, going by which arc is the nearest. This is
 // isUnfinished in inside.wgsl for a point in the domain.
 export function isUnfinished(openings: Float32Array, unfinished: number, v: number[]): boolean {
-  let [nearest, index] = [Infinity, 0]
-  for (let i = 0; i < openings.length / 12; i++) {
-    const [x, y, z, off, a, b, c, extent] = openings.subarray(12 * i, 12 * i + 8)
-    const height = Math.max(-1, Math.min(1, x * v[0] + y * v[1] + z * v[2]))
-    const side = [v[0] - height * x, v[1] - height * y, v[2] - height * z]
-    if (side[0] * a + side[1] * b + side[2] * c < extent * Math.hypot(...side)) continue
-    const distance = Math.acos(height) - Math.acos(off)
-    if (distance < nearest) [nearest, index] = [distance, i]
+  // This is used a lot, so it makes no arrays.
+  const [p, q, r] = v
+  let nearest = Infinity
+  let index = 0
+  for (let i = 0; i < openings.length; i += 12) {
+    const x = openings[i]
+    const y = openings[i + 1]
+    const z = openings[i + 2]
+    const height = Math.max(-1, Math.min(1, x * p + y * q + z * r))
+    const a = p - height * x
+    const b = q - height * y
+    const c = r - height * z
+    if (a * openings[i + 4] + b * openings[i + 5] + c * openings[i + 6] < openings[i + 7] * Math.sqrt(a * a + b * b + c * c)) continue
+    const distance = Math.acos(height) - Math.acos(openings[i + 3])
+    if (distance < nearest) {
+      nearest = distance
+      index = i
+    }
   }
-  return index < unfinished
+  return index < 12 * unfinished
 }
 
 // For each cell of a finer grid, which of the arcs around the openings could be the nearest one to a

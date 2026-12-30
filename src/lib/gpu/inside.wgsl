@@ -34,6 +34,17 @@ struct Inside {
   reach: f32,
   // Where to find the lists of the other openings that could be nearest, in nearby.
   arcLists: u32,
+  signCount: u32,
+  signs: array<Sign, 4>,
+}
+
+// A sign standing on the wall in front of an unfinished part: a board on two posts.
+struct Sign {
+  // Moves the place it stands on to the origin, with the sign facing along z.
+  toSign: mat2x4f,
+  // Half of its width, and cosh of how close it gets to the middle of the domain. The rest of its shape is
+  // in proportion to the width.
+  size: vec4f,
 }
 
 // Matches Opening in wasm/src/openings.rs.
@@ -103,6 +114,8 @@ struct Piece {
 // For each frame and each cell of the directions from it, the start and end of a list in here of
 // the planes that a ray going there could leave by. Then the same for the pieces it could meet.
 @group(0) @binding(10) var<storage, read> nearby: array<u32>;
+@group(0) @binding(11) var signPicture: texture_2d<f32>;
+@group(0) @binding(12) var signSampler: sampler;
 
 const SKY_SIZE = 96.0;
 // These match frames.ts.
@@ -140,6 +153,15 @@ const FAINT_UNFINISHED = 0.15;
 const AXIS_COLOR = vec3f(1.0, 0.72, 0.1);
 // Matches UNFINISHED_COLOR in faces.ts.
 const WALL_COLOR = vec3f(1.0, 0.05, 0.55);
+// The shape of a sign, and how wide its picture is. These match signs.ts.
+const SIGN_HEIGHT = 0.625;
+const SIGN_PIXELS = 1024.0;
+// Where the back and front of the board are, and the posts, for a sign with a half width of 1.
+const SIGN_BACK = 0.42;
+const SIGN_FRONT = 0.52;
+const POST_AT = 0.6;
+const POST_RADIUS = 0.055;
+const METAL = vec3f(0.6, 0.62, 0.66);
 
 @vertex
 fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -261,6 +283,115 @@ fn planeReach(reached: f32) -> f32 {
 
 fn wall(facing: f32) -> vec3f {
   return WALL_COLOR * (0.4 + 0.6 * clamp(facing, 0.0, 1.0));
+}
+
+struct SignHit {
+  // How far along the ray it is.
+  at: f32,
+  color: vec3f,
+  hit: bool,
+  // What is left of the light on the wall where the ray ends, behind the signs.
+  shadow: f32,
+}
+
+// The first sign that a ray meets between two distances along it. The ray is as in `look`, with its points
+// at infinity as pairs of complex numbers, and `reached` is cosh of the furthest it gets from the middle.
+// `spread` is its width after a distance s, over sinh(s + ahead).
+//
+// Points are divided by t, as in the Klein model, where the board is a box with straight sides.
+fn meetSigns(e0: vec4f, f0: vec4f, begin: f32, stop: f32, spread: f32, ahead: f32, reached: f32) -> SignHit {
+  var found = SignHit(stop, vec3f(0.0), false, 1.0);
+  for (var i = 0u; i < inside.signCount; i++) {
+    if (reached < inside.signs[i].size.y) { continue; }
+    let size = inside.signs[i].size.x;
+    let e = act(inside.signs[i].toSign, e0);
+    let f = act(inside.signs[i].toSign, f0);
+    let a = 0.5 * dot(e, e);
+    let b = 0.5 * dot(f, f);
+    // cosh² of how close it gets to where the sign stands.
+    if (a * b > 1.0 + 4.0 * size * size) { continue; }
+    // Measured from where it is closest, it is at P + u D, where u is tanh of the distance.
+    let middle = 0.5 * log(b / a);
+    let E = atInfinity(e) * sqrt(b / a);
+    let F = atInfinity(f) * sqrt(a / b);
+    let P = 0.5 * (E + F);
+    let D = 0.5 * (E - F);
+    let first = tanh(begin - middle);
+    var last = tanh(found.at - middle);
+    var at = 2.0;
+    var color = vec3f(0.0);
+
+    // How far it is outside each side of the board, at P and for each unit of u.
+    let high = size * vec3f(1.0, SIGN_HEIGHT, SIGN_FRONT);
+    let low = size * vec3f(-1.0, -SIGN_HEIGHT, SIGN_BACK);
+    let high0 = P.xyz - high * P.w;
+    let high1 = D.xyz - high * D.w;
+    let low0 = low * P.w - P.xyz;
+    let low1 = low * D.w - D.xyz;
+    let highAt = -high0 / high1;
+    let lowAt = -low0 / low1;
+    let highIn = select(vec3f(-2.0), highAt, high1 < vec3f(0.0));
+    let lowIn = select(vec3f(-2.0), lowAt, low1 < vec3f(0.0));
+    let ins = max(highIn, lowIn);
+    let outs = min(select(vec3f(2.0), highAt, high1 > vec3f(0.0)), select(vec3f(2.0), lowAt, low1 > vec3f(0.0)));
+    let enter = max(ins.x, max(ins.y, ins.z));
+    if (enter > first && enter < last && enter < min(outs.x, min(outs.y, outs.z))) {
+      at = enter;
+      let V = (D + at * P) * inverseSqrt(1.0 - at * at);
+      let X = P + at * D;
+      let p = X.xyz / X.w;
+      if (enter == ins.z) {
+        let facing = clamp(abs(V.z - p.z * V.w), 0.0, 1.0);
+        color = METAL;
+        if (highIn.z > lowIn.z) {
+          let width = spread * sinh(atanh(at) + middle + ahead) / max(facing, 0.3);
+          let level = log2(max(0.5 * SIGN_PIXELS * width / size, 1.0));
+          let uv = vec2f(0.5, 0.5) + vec2f(0.5, -0.5 / SIGN_HEIGHT) * p.xy / size;
+          color = textureSampleLevel(signPicture, signSampler, uv, level).rgb;
+        }
+        color *= 0.5 + 0.5 * facing;
+      } else {
+        // The sides are lit from above.
+        let up = select(select(-1.0, 1.0, highIn.y > lowIn.y), 0.0, enter == ins.x);
+        color = METAL * (0.62 + 0.28 * up);
+      }
+      last = at;
+    }
+
+    for (var side = -1.0; side < 2.0; side += 2.0) {
+      let p = vec2f(P.x - side * POST_AT * size * P.w, P.y);
+      let d = vec2f(D.x - side * POST_AT * size * D.w, D.y);
+      let r = POST_RADIUS * size;
+      let A = dot(d, d) - r * r * D.w * D.w;
+      let B = dot(p, d) - r * r * P.w * D.w;
+      let C = dot(p, p) - r * r * P.w * P.w;
+      let square = B * B - A * C;
+      if (A <= 0.0 || square <= 0.0) { continue; }
+      let post = (-B - sqrt(square)) / A;
+      let z = (P.z + post * D.z) / (P.w + post * D.w);
+      if (post <= first || post >= last || z > SIGN_BACK * size || z < -0.5 * size) { continue; }
+      let V = (D + post * P) * inverseSqrt(1.0 - post * post);
+      let facing = clamp(-dot(p + post * d, V.xy) / r, 0.0, 1.0);
+      at = post;
+      last = post;
+      // It is darker close to the board and to the wall.
+      let shade = 0.7 + 0.3 * smoothstep(0.0, 0.12, min(z / size, SIGN_BACK - z / size));
+      color = METAL * (0.3 + 0.7 * facing) * shade + 0.35 * pow(facing, 16.0);
+    }
+
+    if (at < 1.5) {
+      found = SignHit(atanh(at) + middle, color, true, 1.0);
+    } else if (!found.hit) {
+      let X = P + last * D;
+      let p = X.xyz / (X.w * size);
+      if (abs(p.z) < 0.4) {
+        let out = abs(p.xy - vec2f(0.1, -0.14)) - vec2f(1.0, SIGN_HEIGHT);
+        let away = length(max(out, vec2f(0.0))) + min(max(out.x, out.y), 0.0);
+        found.shadow *= 1.0 - 0.45 * (1.0 - smoothstep(-0.2, 0.25, away));
+      }
+    }
+  }
+  return found;
 }
 
 struct Ray {
@@ -568,6 +699,17 @@ fn look(offset: vec2f) -> vec3f {
         facing = -(b + at * a) / sqrt(1.0 - at * at) / sinh(VERTEX_RADIUS);
       }
     }
+    var shadow = 1.0;
+    if (inside.signCount > 0u) {
+      var stop = min(end, 40.0);
+      if (facing >= 0.0) { stop = atanh(u); }
+      let sign = meetSigns(e0, f0, begin, stop, sample, travelled - begin, reached);
+      if (sign.hit) {
+        travelled += sign.at - begin;
+        return color + through * mix(inside.background, sign.color, clearness(travelled, through, faint));
+      }
+      shadow = sign.shadow;
+    }
     if (facing >= 0.0) {
       travelled += atanh(u) - begin;
       let shaded = solid * (0.35 + 0.65 * min(facing, 1.0)) + 0.25 * pow(min(facing, 1.0), 24.0);
@@ -576,7 +718,7 @@ fn look(offset: vec2f) -> vec3f {
 
     if (far) {
       let away = sinh(end) * nearest / sqrt(inside.reach * inside.reach - 1.0);
-      return color + through * mix(inside.background, wall(away), clearness(travelled + end - begin, through, faint));
+      return color + through * mix(inside.background, shadow * wall(away), clearness(travelled + end - begin, through, faint));
     }
 
     if (hit < 0) {
@@ -657,7 +799,7 @@ fn look(offset: vec2f) -> vec3f {
       }
       let away = dot(plane, V);
       let core = covered(asinh(max(-edge, 0.0)), EDGE_RADIUS, thickness / clamp(away, 0.15, 1.0));
-      return color + through * mix(inside.background, mix(wall(away), line, core), clear);
+      return color + through * mix(inside.background, mix(shadow * wall(away), line, core), clear);
     }
 
     // On in the frame of the face.
