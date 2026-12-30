@@ -17,6 +17,14 @@ const apply = (m: Matrix, p: Point) => [0, 1, 2, 3].map(i => m[i] * p[0] + m[4 +
 const compose = (m: Matrix, n: Matrix) => [0, 1, 2, 3].flatMap(i => apply(m, column(n, i)))
 const negated = (p: Point) => [p[0], p[1], p[2], -p[3]]
 
+// Part of the line through p with unit tangent d, between these distances from p.
+interface Rod {
+  p: Point
+  d: Point
+  low: number
+  high: number
+}
+
 interface Face {
   // The unit normal, pointing out.
   normal: Point
@@ -399,12 +407,15 @@ export class InsideView {
     this.#faces = Array.from({ length: domain.faceCount }, (_, i) => {
       const s = steps.subarray(16 * i, 16 * i + 16)
       // The face is halfway between the middle and this point of its orbit.
-      const [t, x, y, z] = [s[0], -s[1], -s[2], -s[3]]
+      const [x, y, z] = [-s[1], -s[2], -s[3]]
+      // This is t - 1. If the point is close to the middle, t itself is rounded too much for that.
+      const square = x * x + y * y + z * z
+      const rise = square / (Math.sqrt(1 + square) + 1)
       // Where the word and its inverse are, and how many letters of each, 16 bits each.
       const [at, inverseAt, , known] = refs.subarray(16 * i + 12, 16 * i + 16)
       const word = firstWord(read(at, known & 0xffff), read(inverseAt, known >>> 16))
       const element = mnormalize([4, 6, 8, 10].map(j => ({ re: s[j], im: s[j + 1] })) as CMat)
-      return { normal: times([x, y, z, t - 1], 1 / Math.sqrt(2 * t - 2)), element, pairing: lorentz(element), word }
+      return { normal: times([x, y, z, rise], 1 / Math.sqrt(2 * rise)), element, pairing: lorentz(element), word }
     })
     // If the isometries have relations, paired faces can be found by different words.
     const paired = this.#faces.map(face => {
@@ -440,7 +451,8 @@ export class InsideView {
   }
 
   // The edges of the tree from its middle, one for each isometry. In the quotient they are loops.
-  // They are cut into pieces where they leave the domain.
+  // Going through a face moves an edge to another copy of it, so this finds all of the copies that
+  // are in the domain. That includes those with only their side in it, as they are thick.
   #loops(gens: CMat[], colors: RGB[]): number[] {
     const out: number[] = []
     const base = this.#base!
@@ -459,30 +471,55 @@ export class InsideView {
       for (const pairing of toDomain) end = apply(pairing, end)
       const cosh = -product(start, end)
       if (!(cosh > 1 + 1e-9)) return
-      let left = Math.acosh(cosh)
-      let p = start
-      let d = times(plus(end, start, -cosh), 1 / Math.sinh(left))
-      let first = true
-      while (left > 1e-6 && out.length < MAX_PIECES * PIECE_FLOATS) {
-        let [u, through]: [number, Face | undefined] = [Math.tanh(left), undefined]
-        for (const face of this.#faces) {
-          const speed = product(face.normal, d)
-          if (speed <= 1e-12) continue
-          const at = Math.max(-product(face.normal, p), 0) / speed
-          if (at < u) [u, through] = [at, face]
+      const length = Math.acosh(cosh)
+      const d = times(plus(end, start, -cosh), 1 / Math.sinh(length))
+      const first = this.#clip({ p: start, d, low: 0, high: length })
+      const copies = first ? [first] : []
+      for (let k = 0; k < copies.length; k++) {
+        for (const { pairing } of this.#faces) {
+          if (copies.length >= MAX_PIECES / gens.length) break
+          const { p, d, low, high } = copies[k]
+          const copy = this.#clip({ p: apply(pairing, p), d: apply(pairing, d), low, high })
+          if (!copy) continue
+          // They start from the middle of what is in the domain, so if two are the same then they
+          // start from the same point, though they could go opposite ways.
+          const near = (a: Point, b: Point, sign = 1) => Math.hypot(...plus(a, b, -sign)) < 1e-3 * copy.p[3]
+          if (!copies.some(c => near(c.p, copy.p) && (near(c.d, copy.d) || near(c.d, copy.d, -1)))) copies.push(copy)
         }
-        // It ends at the vertex. Elsewhere it needs no end, as only the part in the domain is drawn.
-        out.push(...negated(p), ...negated(d), ...(colors[2 * index] ?? [0.5, 0.5, 0.5]), LOOP_RADIUS, first ? 0 : -1, through ? 1 : u, 0, 0)
-        first = false
-        if (!through) break
-        const scale = 1 / Math.sqrt(1 - u * u)
-        const [q, e] = [times(plus(p, d, u), scale), times(plus(d, p, u), scale)]
-        p = apply(through.pairing, q)
-        d = apply(through.pairing, e)
-        left -= Math.atanh(u)
+      }
+      for (const { p, d, low, high } of copies) {
+        out.push(...negated(p), ...negated(d), ...(colors[2 * index] ?? [0.5, 0.5, 0.5]), LOOP_RADIUS, Math.tanh(low), Math.tanh(high), 0, 0)
       }
     })
     return out
+  }
+
+  // Moves the start of a rod to the middle of the part of it in the domain, so that it is accurate
+  // there. Returns undefined if none of it is.
+  #clip({ p, d, low, high }: Rod): Rod | undefined {
+    const reach = Math.sinh(1.01 * LOOP_RADIUS)
+    let [from, to] = [low, high]
+    for (const { normal } of this.#faces) {
+      // At a distance t along it, this is how far it is past the face: a e^t + b e^-t < reach.
+      const [at, speed] = [product(normal, p), product(normal, d)]
+      const [a, b] = [(at + speed) / 2, (at - speed) / 2]
+      const square = reach * reach - 4 * a * b
+      if (square < 0) {
+        if (a > 0) return undefined
+        continue
+      }
+      const root = reach + Math.sqrt(square)
+      if (a > 0) to = Math.min(to, Math.log(root / (2 * a)))
+      if (b > 0) from = Math.max(from, Math.log((2 * b) / root))
+    }
+    if (from > to) return undefined
+    const t = (from + to) / 2
+    const [cosh, sinh] = [Math.cosh(t), Math.sinh(t)]
+    const moved = plus(times(p, cosh), d, sinh)
+    const q = times(moved, 1 / Math.sqrt(-product(moved, moved)))
+    const along = plus(times(d, cosh), p, sinh)
+    const e = plus(along, q, product(along, q))
+    return { p: q, d: times(e, 1 / Math.sqrt(product(e, e))), low: low - t, high: high - t }
   }
 
   // The edges of the domain, and the axes of rotations through its faces.
