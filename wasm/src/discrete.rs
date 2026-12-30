@@ -11,7 +11,8 @@
 //!   more than 6 and the cases above are excluded, the group they generate is not
 //!   one of the finite rotation groups, so it isn't discrete anyway.
 //!
-//! A rotation of infinite order is also proof.
+//! A rotation of infinite order is also proof. So are two translations along the same axis
+//! with lengths that aren't multiples of a common length, or the same for parabolics.
 //!
 //! Rounding error can look like either, as discrete groups have plenty of parabolic
 //! elements and of words that cancel to the identity. So every element comes with a
@@ -38,6 +39,8 @@ pub enum Proof {
     Jorgensen,
     /// A rotation has infinite order.
     Rotation,
+    /// Two translations have no common divisor.
+    Translations,
 }
 
 fn is_infinite_rotation(g: &Approx) -> bool {
@@ -50,6 +53,56 @@ fn is_infinite_rotation(g: &Approx) -> bool {
         let x = turn * q as f64;
         (x - x.round()).abs() > 1e-7
     })
+}
+
+/// Whether two numbers are not multiples of a common one. If that would be less than a
+/// millionth of the larger one, there is taken to be none.
+fn has_no_common_divisor(a: f64, b: f64) -> bool {
+    let (mut a, mut b) = (a.abs().max(b.abs()), a.abs().min(b.abs()));
+    let (small, zero) = (1e-6 * a, 1e-9 * a);
+    // Written so that NaN gives false.
+    while b > small {
+        (a, b) = (b, (a - (a / b).round() * b).abs());
+    }
+    b > zero
+}
+
+/// Whether the elements move points along the same axis, or along the same line if they are
+/// parabolic, by distances with no common divisor. Then products of their powers move
+/// points by as little as you like.
+fn has_dense_translations(a: &Approx, b: &Approx) -> bool {
+    let (p, q) = (a.m.limit_points(), b.m.limit_points());
+    let same = |s: &Spinor, t: &Spinor| (s[0] * t[1] - s[1] * t[0]).norm_sq() < 1e-18;
+    if !(a.err < 1e-11 && b.err < 1e-11) || p.len() != q.len() {
+        return false;
+    }
+    match p[..] {
+        [s, _] if p.iter().all(|s| q.iter().any(|t| same(s, t))) => {
+            // How much a fixed point is scaled gives the length.
+            let size = |s: Spinor| s[0].norm_sq() + s[1].norm_sq();
+            let length = |m: &M| (size(m.apply(s)) / size(s)).ln();
+            has_no_common_divisor(length(&a.m), length(&b.m))
+        }
+        [_] => {
+            // ±1 plus a part proportional to the translation. These are multiples of each other
+            // if the fixed points are the same.
+            let part = |m: &M| {
+                let (sign, one) = (c(m.trace().re.signum(), 0.0), c(1.0, 0.0));
+                [m.0[0] * sign - one, m.0[1] * sign, m.0[2] * sign, m.0[3] * sign - one]
+            };
+            let (x, y) = (part(&a.m), part(&b.m));
+            let k = (0..4).max_by(|&i, &j| x[i].norm_sq().total_cmp(&x[j].norm_sq())).unwrap();
+            let ratio = y[k] * x[k].conj() * c(1.0 / x[k].norm_sq(), 0.0);
+            let multiple = (0..4).all(|i| (y[i] - x[i] * ratio).norm_sq() < 1e-20 * y[k].norm_sq());
+            multiple && ratio.im.abs() < 1e-9 * ratio.re.abs() && has_no_common_divisor(ratio.re, 1.0)
+        }
+        _ => false,
+    }
+}
+
+/// Looks for a proof in translations with no common divisor.
+pub fn find_dense_translations(gens: &[Approx]) -> Option<Proof> {
+    gens.iter().any(|a| gens.iter().any(|b| has_dense_translations(a, b))).then_some(Proof::Translations)
 }
 
 /// Whether the pair breaks the inequality by more than the error in them allows.

@@ -14,7 +14,7 @@
 //! the copies of D around each edge also fit together exactly.
 
 use crate::classify::{classify, Class};
-use crate::discrete::{breaks_jorgensen, find_proof, find_proof_in_words, Proof};
+use crate::discrete::{breaks_jorgensen, find_dense_translations, find_proof, find_proof_in_words, Proof};
 use crate::guess::{guess, Guess};
 use crate::math::*;
 use crate::tree::symmetric_generators;
@@ -622,7 +622,10 @@ struct Closure {
 /// Shortens the generators, which should include inverses: x becomes sx or xs for
 /// another generator s if that is shorter. The search would find the same elements,
 /// but this way they are products of fewer long ones, so have less error.
-fn shorten(gens: &[(Approx, Word)]) -> Vec<(Approx, Word)> {
+///
+/// If the group isn't discrete, this can go on until there is too much error. So the
+/// generators from just before that are returned too, to look for a proof with.
+fn shorten(gens: &[(Approx, Word)]) -> (Vec<(Approx, Word)>, Option<Vec<Approx>>) {
     let inverse = |g: &(Approx, Word)| (g.0.inv(), g.1.inverse());
     let product = |a: &(Approx, Word), b: &(Approx, Word)| (a.0.mul(&b.0), a.1.concat(&b.1));
     let mut out: Vec<(Approx, Word)> = vec![];
@@ -631,6 +634,7 @@ fn shorten(gens: &[(Approx, Word)]) -> Vec<(Approx, Word)> {
             out.push(g.clone());
         }
     }
+    let mut before = None;
     for _ in 0..1000 {
         // The biggest cut each time, as every step adds to the error.
         let mut best: Option<(f64, usize, (Approx, Word))> = None;
@@ -649,12 +653,17 @@ fn shorten(gens: &[(Approx, Word)]) -> Vec<(Approx, Word)> {
         match best {
             // With too much error to tell, it is kept, so that the error is noticed.
             Some((_, i, x)) if x.0.err <= MAX_ERROR && x.0.m.is_identity(1e-7 + x.0.err) => drop(out.remove(i)),
-            Some((_, i, x)) => out[i] = x,
+            Some((_, i, x)) => {
+                if x.0.err > MAX_ERROR && before.is_none() {
+                    before = Some(out.iter().flat_map(|g| [g.0, g.0.inv()]).collect());
+                }
+                out[i] = x;
+            }
             None => break,
         }
     }
     // Each one is followed by its inverse.
-    out.iter().flat_map(|g| [g.clone(), inverse(g)]).collect()
+    (out.iter().flat_map(|g| [g.clone(), inverse(g)]).collect(), before)
 }
 
 /// Stops early if there are more than `max_active` faces.
@@ -959,7 +968,7 @@ fn translation(n: V3, d: f64) -> M {
 impl Domain {
     pub fn build(input: &[M]) -> Domain {
         let given: Vec<_> = symmetric_generators(input).iter().map(|g| (Approx::rounded(g.m), Word::letter(g.label as u8))).collect();
-        let gens = shorten(&given);
+        let (gens, before) = shorten(&given);
         // If the entries are huge, the determinant is only rounding error, and the
         // generator may have been left out as singular.
         let has_det = |m: &M| {
@@ -974,6 +983,13 @@ impl Domain {
             let points = points.iter().map(pack_spinor).collect();
             Domain { proof: Some(proof), points, letters, base: pack(&M::ID), ..Domain::default() }
         };
+        if input.iter().all(has_det) {
+            let given: Vec<Approx> = given.iter().map(|g| g.0).collect();
+            let proof = find_dense_translations(&given).or_else(|| find_proof_in_words(&before?));
+            if let Some(proof) = proof {
+                return not_discrete(proof);
+            }
+        }
         // Written so that NaN counts as too much error.
         let within = |max: f64| gens.iter().all(|g| g.0.err <= max) && input.iter().all(has_det);
         if !within(MAX_ROUGH_ERROR) {

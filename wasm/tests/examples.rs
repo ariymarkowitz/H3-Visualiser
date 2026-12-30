@@ -355,6 +355,39 @@ fn walks_stay_on_the_limit_set() {
     assert_eq!(kinds([m([r(1.), r(1.), r(0.), r(1.)]), m([r(1.), r(0.), r(0.9), r(1.)])]), (true, 0, 4));
 }
 
+/// Translations along the same line, whose lengths may have a common divisor.
+#[test]
+fn translations() {
+    let t = |x: f64, y: f64| m([r(1.), (x, y), r(0.), r(1.)]);
+    let d = |x: f64, a: f64| m([(x * a.cos(), x * a.sin()), r(0.), r(0.), (a.cos() / x, -a.sin() / x)]);
+    let k = m([(1., 0.5), r(0.3), (0.2, -0.4), (1., 0.1)]).normalized().unwrap();
+    let dense = Some(Proof::Translations);
+    for (name, g, proof, complete) in [
+        ("2 and 3", [d(2., 0.), d(3., 0.)], dense, false),
+        ("2 and 3 with a turn", [d(2., 0.), d(3., 0.7)], dense, false),
+        ("2 and 8", [d(2., 0.), d(8., 0.)], None, true),
+        ("4 and 8", [d(4., 0.), d(8., 0.)], None, true),
+        ("parabolics by 1 and sqrt 2", [t(1., 0.), t(2f64.sqrt(), 0.)], dense, false),
+        ("parabolics by 1 and 1.5", [t(1., 0.), t(1.5, 0.)], None, true),
+        ("parabolics by 1 and sqrt 2 i", [t(1., 0.), t(0., 2f64.sqrt())], None, true),
+        ("parabolics by 1 and 1 + 1e-7 i", [t(1., 0.), t(1., 1e-7)], None, true),
+    ] {
+        for (moved, g) in [("", g), (", moved", g.map(|x| k.mul(&x).mul(&k.inv())))] {
+            let d = Domain::build(&g);
+            assert_eq!((d.proof, d.complete, d.imprecise), (proof, complete, false), "{name}{moved}");
+        }
+    }
+    // Entries that really are too large.
+    assert!(Domain::build(&[m([r(1e9), r(1e9), r(1e9), r(1e9 + 1e-9)]), t(1., 0.)]).imprecise);
+    // With small entries there should always be enough precision.
+    let mut seed = 88172645463325252;
+    for _ in 0..1500 {
+        let mut e = || (random(&mut seed), random(&mut seed));
+        let g = [m([e(), e(), e(), e()]), m([e(), e(), e(), e()])];
+        assert!(!Domain::build(&g).imprecise, "{g:?}");
+    }
+}
+
 /// The distances drawn should be about right close to the edge, where the domain has many
 /// faces and the gaps in the limit set are small.
 #[test]

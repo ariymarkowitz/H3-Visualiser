@@ -43,11 +43,17 @@
     infinite: undefined,
   }
 
+  const proofs = {
+    jorgensen: 'breaks Jørgensen’s inequality',
+    rotation: 'has a rotation of infinite order',
+    translations: 'has translations with no common divisor',
+  }
+
   let showDetails = $state(false)
   let details: [string, string][] = $derived.by(() => {
     if (!status) return []
     if (status.proof) {
-      return [['Reason', status.proof === 'rotation' ? 'has a rotation of infinite order' : 'breaks Jørgensen’s inequality']]
+      return [['Reason', proofs[status.proof]]]
     }
     if (status.discrete) {
       return [...status.type?.details ?? [], ['Dirichlet domain', status.faces > 0 ? `${status.faces} faces` : 'whole ball']]

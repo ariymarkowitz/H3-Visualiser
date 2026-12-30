@@ -87,6 +87,7 @@ getters! {
         None => 0,
         Some(Proof::Jorgensen) => 1,
         Some(Proof::Rotation) => 2,
+        Some(Proof::Translations) => 3,
     };
     // 0 if there is none.
     group_guess: u32 = |s| match s.domain.guess {
