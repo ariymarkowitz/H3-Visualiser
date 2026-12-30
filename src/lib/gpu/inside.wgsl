@@ -802,29 +802,28 @@ fn look(offset: vec2f) -> vec3f {
       if (reach.z > reached || reach.w < closest) { continue; }
       let color = pieces[i].color;
       let radius = color.w;
-      let tube = cosh(radius) * cosh(radius);
       let to = pieces[i].ahead;
       let back = pieces[i].behind;
-      // Minus the products of P0 with each end of the line, and then of D0.
+      // Minus the products of the ends of the ray with each end of the line. For z = exp 2s, at a distance s
+      // along the ray, cosh² of how far it is from the line is (p z + q + r / z) / 4. These are all
+      // positive, so this is still exact enough when the camera is far from the middle and close to the line.
       let e = vec2f(apart(e0, to), apart(e0, back));
       let f = vec2f(apart(f0, to), apart(f0, back));
-      let a = 0.5 * (e + f);
-      let b = 0.5 * (e - f);
-      let A = b.x * b.y + tube;
-      let B = 0.5 * (a.x * b.y + a.y * b.x);
-      let C = a.x * a.y - tube;
-      let square = B * B - A * C;
-      if (square <= 0.0) { continue; }
-      let at = (-B - sqrt(square)) / A;
+      let r = f.x * f.y;
+      let half = 2.0 * cosh(radius) * cosh(radius) - 0.5 * (e.x * f.y + e.y * f.x);
+      let square = half * half - e.x * e.y * r;
+      if (square <= 0.0 || half <= 0.0) { continue; }
+      let root = sqrt(square);
+      let z = r / (half + root);
+      let at = (z - 1.0) / (z + 1.0);
       if (at <= start || at >= u || (isEdge && at >= roundEnd)) { continue; }
-      let c = a + at * b;
+      let c = z * e + f;
       let along = (c.y - c.x) / (c.y + c.x);
       if (along < reach.x || along > reach.y) { continue; }
       u = at;
       solid = color.rgb;
-      // From the nearest point on the middle of the tube.
-      let v = b + at * a;
-      facing = -0.5 * (c.x * v.y + c.y * v.x) / sqrt(c.x * c.y * (1.0 - at * at)) / sinh(radius);
+      // How directly the ray meets the tube.
+      facing = root / sinh(2.0 * radius);
     }
     let ball = cosh(VERTEX_RADIUS) * cosh(VERTEX_RADIUS);
     let a = -dot(P0, inside.vertex);
