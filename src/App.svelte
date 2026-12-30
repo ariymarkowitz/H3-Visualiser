@@ -147,30 +147,14 @@
           {/if}
         </div>
       {/if}
-      {#if inside && status}
-        {#if status.discrete}
-          <div class="hint">Drag to look, scroll or WASD to fly, R to go back to the start</div>
-        {:else}
-          <div class="missing">
-            {status.proof ? 'This group isn’t discrete, so it has no quotient to go inside.' : 'The inside view needs a finished Dirichlet domain.'}
-          </div>
-        {/if}
+      {#if inside && status && !status.discrete}
+        <div class="missing">
+          {status.proof ? 'This group isn’t discrete, so it has no quotient to go inside.' : 'The inside view needs a finished Dirichlet domain.'}
+        </div>
       {/if}
     </Renderer>
   </div>
   <div class="sidebar">
-    <div class="sidebar-row">
-      <label class="field">
-        View
-        <select value={inside ? 'inside' : 'ball'} onchange={e => { inside = e.currentTarget.value === 'inside'; e.currentTarget.blur() }}>
-          <option value="ball">Ball</option>
-          <option value="inside">Inside the quotient</option>
-        </select>
-      </label>
-    </div>
-    <div class="sidebar-row">
-      Depth<StepperInput bind:value={depth} min={MIN_DEPTH} max={MAX_DEPTH} />
-    </div>
     {#each [0, 1] as i}
       <div class="sidebar-row">
       <input type="checkbox" name="isometry{i+1}" bind:checked={showIso[i]} />Isometry {i + 1}
@@ -198,26 +182,52 @@
         {/each}
       </select>
     </div>
-    <div class="sidebar-row">
-      <label class="field">
-        Limit set colour
-        <select bind:value={limitSetColor}>
-          <option value="plain">Plain</option>
-          <option value="generator">By generator</option>
-        </select>
-      </label>
-      <label class="field">
-        Limit set visibility
-        <select bind:value={limitSetVisibility}>
-          <option value="none">None</option>
-          <option value="partial">Partial</option>
-          <option value="full">Full</option>
-        </select>
-      </label>
+    <div class="view-toggle" role="group" aria-label="View">
+      <button aria-pressed={!inside} onclick={() => inside = false}>Ball</button>
+      <button aria-pressed={inside} onclick={() => inside = true}>Inside the quotient</button>
     </div>
-    <div class="sidebar-row">
-      <input type="checkbox" id="domain" name="domain" bind:checked={showDomain} />
-      <label for="domain">Dirichlet domain{!status || status.discrete ? '' : status.outlined ? ' (approximate)' : ' (none)'}</label>
+    <div class="view-options">
+      <div class="view-tab" class:hidden={inside}>
+        <div class="sidebar-row">
+          Depth<StepperInput bind:value={depth} min={MIN_DEPTH} max={MAX_DEPTH} />
+        </div>
+        <div class="sidebar-row">
+          <label class="field">
+            Limit set colour
+            <select bind:value={limitSetColor}>
+              <option value="plain">Plain</option>
+              <option value="generator">By generator</option>
+            </select>
+          </label>
+          <label class="field">
+            Limit set visibility
+            <select bind:value={limitSetVisibility}>
+              <option value="none">None</option>
+              <option value="partial">Partial</option>
+              <option value="full">Full</option>
+            </select>
+          </label>
+        </div>
+        <div class="sidebar-row">
+          <input type="checkbox" id="domain" name="domain" bind:checked={showDomain} />
+          <label for="domain">Dirichlet domain{!status || status.discrete ? '' : status.outlined ? ' (approximate)' : ' (none)'}</label>
+        </div>
+        <div class="sidebar-row">
+          {#each [0, 1] as i}
+            <button onclick={() => toggleAnimate(i)}>
+              {animateIdx === i ? "Stop animation" : `Animate! (${i + 1})`}
+            </button>
+          {/each}
+        </div>
+      </div>
+      <div class="view-tab" class:hidden={!inside}>
+        <dl class="controls">
+          <dt>Look</dt><dd>Drag</dd>
+          <dt>Move</dt><dd>Scroll, pinch, WASD or arrows</dd>
+          <dt>Up, down</dt><dd>E, Q</dd>
+          <dt>Reset</dt><dd>R</dd>
+        </dl>
+      </div>
     </div>
     <div class="sidebar-row">
       <button onclick={copyUrlReference}>
@@ -230,13 +240,6 @@
           <option>{theme.name}</option>
         {/each}
       </select>
-    </div>
-    <div class="sidebar-row">
-      {#each [0, 1] as i}
-        <button onclick={() => toggleAnimate(i)}>
-          {animateIdx === i ? "Stop animation" : `Animate! (${i + 1})`}
-        </button>
-      {/each}
     </div>
     <div class="sidebar-row">
       <a href="https://github.com/ariymarkowitz/H3-Visualiser" class="github" draggable=false target="_blank" rel="noopener noreferrer">
@@ -300,10 +303,10 @@ main {
   gap: var(--row-gap);
 
   /* Centred if there is room, without cutting off the top if there isn't. */
-  .sidebar-row:first-child {
+  > .sidebar-row:first-child {
     margin-top: auto;
   }
-  .sidebar-row:last-child {
+  > .sidebar-row:last-child {
     margin-bottom: auto;
   }
 
@@ -337,6 +340,58 @@ main {
   }
 }
 
+.view-toggle {
+  display: flex;
+  flex-shrink: 0;
+
+  button {
+    flex: 1;
+    cursor: pointer;
+    &:first-child {
+      border-radius: 4px 0 0 4px;
+    }
+    &:last-child {
+      border-left: none;
+      border-radius: 0 4px 4px 0;
+    }
+    &[aria-pressed='true'] {
+      background-color: var(--ui-lightBorder);
+    }
+  }
+}
+
+/* The tabs are on top of each other, so that nothing moves when changing between them. */
+.view-options {
+  display: grid;
+  flex-shrink: 0;
+}
+
+.view-tab {
+  grid-area: 1 / 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--row-gap);
+
+  &.hidden {
+    visibility: hidden;
+  }
+}
+
+.controls {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--item-gap);
+  margin: 0;
+
+  dt {
+    opacity: 0.7;
+  }
+  dd {
+    margin: 0;
+  }
+}
+
 .status {
   position: absolute;
   top: 10px;
@@ -352,19 +407,6 @@ main {
   @media screen and (max-width: 600px) {
     font-size: 11px;
   }
-}
-
-.hint {
-  position: absolute;
-  bottom: 10px;
-  left: 0;
-  right: 0;
-  text-align: center;
-  pointer-events: none;
-  font-size: 12px;
-  opacity: 0.85;
-  -webkit-text-stroke: 3px var(--ui-background);
-  paint-order: stroke fill;
 }
 
 .missing {
