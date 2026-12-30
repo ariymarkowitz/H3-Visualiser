@@ -21,6 +21,8 @@ struct Frame {
   // Radius of the tree's tubes at the centre of the ball.
   tube: f32,
   viewport: vec2f,
+  // How far from its place an edge can be drawn, in pixels.
+  off: f32,
   // Color, and hyperbolic length of edges, for each generator.
   generators: array<vec4f, 4>,
 }
@@ -56,4 +58,22 @@ fn tubeRadius(p: vec3f) -> f32 {
 // Whether a vertex at p is big enough to draw.
 fn nodeShown(p: vec3f) -> bool {
   return tubeRadius(p) >= 0.6 * pixelAt(p) * frame.density;
+}
+
+// Where a clip position is on screen, in pixels from the middle.
+fn onScreen(p: vec4f) -> vec2f {
+  return p.xy / max(p.w, 1e-6) * frame.viewport / 2.0;
+}
+
+// Thin tubes are drawn at least this many pixels wide from the middle to the side.
+fn leastRadius() -> f32 {
+  return 0.6 * frame.density;
+}
+
+// Pixels along each side of the smallest and largest tiles in cover.wgsl.
+const TILE = 8.0;
+const LARGEST_TILE = 128.0;
+
+fn tileCount(size: f32) -> vec2u {
+  return vec2u(ceil(frame.viewport / size));
 }

@@ -1,6 +1,9 @@
 // Draws edges as shaded tubes along geodesics and vertices as spheres. Spheres
 // are flat shapes facing the camera, as are thin tubes. Thick tubes are the half
 // that faces it. Normals are worked out per pixel.
+//
+// For large trees most of the time goes to how many triangles there are, how much is passed
+// along with them, and shading what ends up behind something else.
 
 @group(0) @binding(1) var<storage, read> vertices: array<vec4f>;
 @group(0) @binding(2) var<storage, read> edges: array<vec2u>;
@@ -12,36 +15,42 @@ override PIECES: u32 = 1;
 
 // Radius of a vertex, in tube radii.
 const NODE = 1.7;
+// The width of the thinnest tubes, as a part of leastRadius, and how strong their color is.
+const THINNEST = 0.45;
+const PALEST = 0.65;
 
-struct Varying {
+struct EdgeVarying {
   @builtin(position) position: vec4f,
-  @location(0) color: vec3f,
-  // Position across the shape, from -1 to 1.
-  @location(1) across: vec2f,
-  @location(2) x: vec3f,
-  @location(3) y: vec3f,
-  @location(4) p: vec3f,
-  @location(5) alpha: f32,
+  // Position across the tube, from -1 to 1, then how much of the background's color to use.
+  @location(0) across: vec2f,
+  // How much of the light, and of the shine, comes from the side and from the front.
+  @location(1) light: vec4f,
+  @location(2) @interpolate(flat) generator: u32,
+}
+
+fn lightFrom() -> vec3f {
+  return normalize(-frame.forward + 0.5 * frame.up - 0.4 * frame.right);
 }
 
 @vertex
-fn edgeVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Varying {
+fn edgeVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> EdgeVarying {
   let edge = edges[visible[ii]];
-  let generator = frame.generators[edge.y >> 28u];
+  let generator = edge.y >> 28u;
   let a = moved(vertices[edge.x].xyz);
   let b = moved(vertices[edge.y & 0x0fffffffu].xyz);
 
   // The geodesic is where the plane through a, b and 0 meets the hyperboloid.
   // u runs along it at constant hyperbolic speed.
-  let d = max(generator.w, 1e-3);
+  let d = max(frame.generators[generator].w, 1e-3);
   // It stops where the tube meets the sphere at each end. The tube's radius is
   // constant in hyperbolic length, so that is at a fixed distance.
   let inset = min(sqrt(NODE * NODE - 1.0) * 2.0 * frame.tube / d, 0.49);
   let start = select(0.0, inset, nodeShown(toBall(a)));
   let end = 1.0 - select(0.0, inset, nodeShown(toBall(b)));
   // One strip goes along each piece in turn, repeating points in between.
-  let n = 2u * SEGMENTS + 4u;
-  let i = u32(clamp(i32(vi % n) - 1, 0, i32(n) - 3));
+  let repeats = select(1u, 0u, PIECES == 1u);
+  let n = 2u * (SEGMENTS + 1u + repeats);
+  let i = clamp(vi % n, repeats, 2u * SEGMENTS + 1u + repeats) - repeats;
   let u = mix(start, end, f32(i >> 1u) / f32(SEGMENTS));
   let k = 1.0 / sinh(d);
   let x = (sinh((1.0 - u) * d) * a + sinh(u * d) * b) * k;
@@ -52,67 +61,90 @@ fn edgeVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
   let toEye = normalize(frame.eye - p);
   let side = normalize(cross(tangent, toEye));
   let front = normalize(cross(side, tangent));
-  // Thin tubes are drawn at a minimum width, but fainter.
-  let least = 0.6 * frame.density * pixelAt(p);
+  // Below a pixel or so, tubes get narrower more slowly, and paler. They aren't transparent,
+  // as then the GPU couldn't skip what is behind them, which is slower.
+  let least = leastRadius() * pixelAt(p);
   let true_radius = tubeRadius(p);
-  let radius = max(true_radius, least);
+  let thin = min(true_radius / least, 1.0);
+  let radius = max(true_radius, least * mix(THINNEST, 1.0, thin));
   let angle = 3.14159265 * (f32(vi / n + (i & 1u)) / f32(PIECES) - 0.5);
   let s = sin(angle);
   let q = p + (side * s + front * cos(angle)) * radius;
 
-  var out: Varying;
+  let light = lightFrom();
+  let shine = normalize(light + toEye);
+  let depth = dot(p - frame.eye, frame.forward);
+  var out: EdgeVarying;
   out.position = frame.viewProj * vec4f(q, 1.0);
-  out.color = generator.rgb;
-  out.across = vec2f(s, 0.0);
-  out.x = side;
-  out.y = front;
-  out.p = p;
-  out.alpha = clamp(true_radius / least, 0.0, 1.0) * 0.55 + 0.45;
+  let fogged = clamp((depth - frame.distance + 1.0) / 2.0, 0.0, 1.0) * frame.fade;
+  out.across = vec2f(s, 1.0 - (1.0 - fogged) * mix(PALEST, 1.0, thin));
+  out.light = vec4f(dot(side, light), dot(front, light), dot(side, shine), dot(front, shine));
+  out.generator = generator;
   return out;
 }
 
-@vertex
-fn nodeVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> Varying {
-  let p = toBall(moved(vertices[visible[ii]].xyz));
+@fragment
+fn edgeFragment(in: EdgeVarying) -> @location(0) vec4f {
+  let s = clamp(in.across.x, -1.0, 1.0);
+  let front = sqrt(1.0 - s * s);
+  let color = lit(frame.generators[in.generator].rgb, in.light.x * s + in.light.y * front, in.light.z * s + in.light.w * front);
+  return vec4f(mix(color, frame.background, in.across.y), 1.0);
+}
+
+fn lit(color: vec3f, light: f32, shine: f32) -> vec3f {
+  return color * (0.62 + 0.38 * max(light, 0.0)) + pow(max(shine, 0.0), 40.0) * 0.25;
+}
+
+struct NodeVarying {
+  @builtin(position) position: vec4f,
+  @location(0) across: vec2f,
+  @location(1) x: vec3f,
+  @location(2) y: vec3f,
+  @location(3) p: vec3f,
+}
+
+// A vertex, as the shape with this corner of a square with sides from -1 to 1.
+fn nodeCorner(vertex: u32, corner: vec2f) -> NodeVarying {
+  let p = toBall(moved(vertices[vertex].xyz));
   let toEye = normalize(frame.eye - p);
   let x = normalize(cross(frame.up, toEye));
   let y = cross(toEye, x);
-  let corner = vec2f(f32(vi & 1u), f32(vi >> 1u)) * 2.0 - 1.0;
   let q = p + NODE * tubeRadius(p) * (x * corner.x + y * corner.y);
-
-  var out: Varying;
-  out.position = frame.viewProj * vec4f(q, 1.0);
-  out.color = frame.foreground;
-  out.across = corner;
-  out.x = x;
-  out.y = y;
-  out.p = p;
-  out.alpha = 1.0;
-  return out;
+  return NodeVarying(frame.viewProj * vec4f(q, 1.0), corner, x, y, p);
 }
 
-fn shade(color: vec3f, normal: vec3f, p: vec3f) -> vec3f {
-  let toEye = normalize(frame.eye - p);
-  let light = normalize(-frame.forward + 0.5 * frame.up - 0.4 * frame.right);
-  let diffuse = 0.62 + 0.38 * max(dot(normal, light), 0.0);
-  let shine = pow(max(dot(normal, normalize(light + toEye)), 0.0), 40.0) * 0.25;
-  return fog(color * diffuse + shine, p, 1.0);
+// Small ones are octagons. With no soft edges, the GPU can skip those behind something else.
+@vertex
+fn smallNodeVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> NodeVarying {
+  // One strip, going from side to side.
+  let turn = f32(select((vi + 1u) / 2u, 8u - vi / 2u, (vi & 1u) == 0u) % 8u);
+  let angle = 3.14159265 * (turn + 0.5) / 4.0;
+  return nodeCorner(visible[ii], vec2f(cos(angle), sin(angle)));
+}
+
+@vertex
+fn nodeVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> NodeVarying {
+  return nodeCorner(visible[arrayLength(&visible) - 1u - ii], vec2f(f32(vi & 1u), f32(vi >> 1u)) * 2.0 - 1.0);
+}
+
+fn nodeColor(in: NodeVarying) -> vec3f {
+  let z = sqrt(max(1.0 - dot(in.across, in.across), 0.0));
+  let toEye = normalize(frame.eye - in.p);
+  let normal = normalize(in.x * in.across.x + in.y * in.across.y + toEye * z);
+  let light = lightFrom();
+  let color = lit(frame.foreground, dot(normal, light), dot(normal, normalize(light + toEye)));
+  return fog(color, in.p, 1.0);
 }
 
 @fragment
-fn edgeFragment(in: Varying) -> @location(0) vec4f {
-  let s = clamp(in.across.x, -1.0, 1.0);
-  let normal = normalize(in.x * s + in.y * sqrt(1.0 - s * s));
-  return vec4f(shade(in.color, normal, in.p), in.alpha);
+fn smallNodeFragment(in: NodeVarying) -> @location(0) vec4f {
+  return vec4f(nodeColor(in), 1.0);
 }
 
 @fragment
-fn nodeFragment(in: Varying) -> @location(0) vec4f {
+fn nodeFragment(in: NodeVarying) -> @location(0) vec4f {
   let r = length(in.across);
-  let edge = fwidth(r);
-  let z = sqrt(max(1.0 - r * r, 0.0));
-  let normal = normalize(in.x * in.across.x + in.y * in.across.y + normalize(frame.eye - in.p) * z);
-  return vec4f(shade(in.color, normal, in.p), clamp((1.0 - r) / edge + 0.5, 0.0, 1.0));
+  return vec4f(nodeColor(in), clamp((1.0 - r) / fwidth(r) + 0.5, 0.0, 1.0));
 }
 
 struct AxisVarying {

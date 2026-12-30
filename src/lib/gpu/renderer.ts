@@ -4,6 +4,7 @@ import { cequal, cnormsq, mId, minv, mmul, mnormalize, mpow, type CMat, type Vec
 import { OrbitCamera, TAN_HALF_FOV } from './camera'
 import commonCode from './common.wgsl?raw'
 import domainCode from './domain.wgsl?raw'
+import coverCode from './cover.wgsl?raw'
 import cullCode from './cull.wgsl?raw'
 import densityCode from './density.wgsl?raw'
 import limitCode from './limit.wgsl?raw'
@@ -58,8 +59,13 @@ function logLight(color: RGB): RGB {
 const SAMPLES = 4
 const DEPTH_FORMAT = 'depth24plus'
 const LIMIT_FORMAT = 'rgba8unorm'
-// Segments along each edge, and pieces around it, at each level of detail.
-const LEVELS = [[1, 1], [5, 1], [24, 1], [24, 8]]
+// Pieces along each edge at each level of detail, and around it. The last ones are for thick
+// edges. See cull.wgsl.
+const LEVELS = [[1, 1], [2, 1], [3, 1], [5, 1], [9, 1], [24, 1], [1, 3], [2, 3], [4, 3], [10, 3], [3, 6], [8, 6], [24, 6], [24, 12]]
+// Corners of small and large vertices.
+const NODE_CORNERS = [8, 4]
+// Pixels along each side of the tiles in cover.wgsl.
+const TILES = [8, 32, 128]
 const MIN_EDGE_SIZE = 0.005
 const MAX_VERTICES = 600_000
 // The most to look for at first. The rest are found once the group stops changing.
@@ -71,9 +77,15 @@ const SLOW_FRAME = 15
 const FAST_FRAME = 10
 const TARGET_FRAME = 12.5
 const MIN_SCALE = 0.35
-// Large trees also have only their first edges drawn, those of the shortest words. This is
-// how many to start with, and the fewest.
-const START_EDGES = 150_000
+// How far from its place an edge can be drawn, in pixels. This grows while something is moving,
+// if needed, as fewer pieces are quicker to draw. The most is for a canvas this many pixels high,
+// and more for a larger one.
+const MIN_OFF = 0.3
+const MAX_OFF = 1.5
+const MAX_OFF_HEIGHT = 1500
+// If a frame would still take much too long (ms), only the first edges are drawn, those of the
+// shortest words, but at least this many. It is easy to notice, so it is better to be a bit slow.
+const CUT_FRAME = 70
 const MIN_EDGES = 60_000
 // How long to wait after the last movement before drawing at full resolution. That
 // can take several frames' worth of time, so it is done in strips, one per frame,
@@ -134,8 +146,10 @@ export class Renderer {
   #cullLayout: GPUBindGroupLayout
   #cullEdges: GPUComputePipeline
   #cullNodes: GPUComputePipeline
+  #coverLayouts: { find: GPUBindGroupLayout; use: GPUBindGroupLayout }
+  #coverPipelines: GPUComputePipeline[]
   #edgePipelines: GPURenderPipeline[]
-  #nodePipeline: GPURenderPipeline
+  #nodePipelines: GPURenderPipeline[]
   #axisPipeline: GPURenderPipeline
   #limitPipeline: GPURenderPipeline
   #storePipeline: GPURenderPipeline
@@ -146,7 +160,7 @@ export class Renderer {
   #spherePipeline: GPURenderPipeline
 
   #tree: { edges: number; vertices: number; generators: TreeResult['generators']; truncated: boolean; partial: boolean } | undefined
-  #treeBuffers: { vertices: GPUBuffer; edges: GPUBuffer; visible: GPUBuffer[] } | undefined
+  #treeBuffers: { vertices: GPUBuffer; edges: GPUBuffer; visible: GPUBuffer; nodes: GPUBuffer } | undefined
   #treeBindings: { cull: GPUBindGroup; draw: GPUBindGroup[] } | undefined
   #group: Pick<TreeRequest, 'matrices' | 'depth'> | undefined
   #lastGroup = 0
@@ -159,7 +173,7 @@ export class Renderer {
   #domainBuffers: GPUBuffer[] = []
   #axisBindings: { frame: GPUBindGroup; axes: GPUBindGroup }
   #targets:
-    | { color: GPUTexture; depth: GPUTexture; front: GPUTexture; back: GPUTexture; sides: { back: GPUBindGroup; front: GPUBindGroup } }
+    | { color: GPUTexture; depth: GPUTexture; front: GPUTexture; back: GPUTexture; sides: { back: GPUBindGroup; front: GPUBindGroup }; cover: { buffer: GPUBuffer; find: GPUBindGroup; use: GPUBindGroup } }
     | undefined
 
   #treeWorker = new CoreWorker<TreeRequest, TreeResult>(r => this.#setTree(r, r.truncated))
@@ -191,9 +205,11 @@ export class Renderer {
   #transform: CMat = mId()
   #dirty = true
   #scale = 1
-  // The most edges to draw while something is moving, and whether any were left out.
-  #edgeLimit = START_EDGES
-  #edgesCut = false
+  // How far off edges can be, and how many to draw at most, while something is moving.
+  #off = MIN_OFF
+  #edgeLimit = Infinity
+  // Whether the edges shown aren't all there, or not as good as they could be.
+  #edgesRough = false
   // Of the last frame that the limit set was worked out for.
   #exactTime = 0
   // Running average.
@@ -233,13 +249,14 @@ export class Renderer {
     this.#densityUniform = uniform(DENSITY_FLOATS)
     this.#lookUniforms = { back: uniform(4), front: uniform(4) }
     this.#draws = device.createBuffer({
-      size: 4 * 4 * (LEVELS.length + 1),
+      size: 4 * 4 * (LEVELS.length + NODE_CORNERS.length),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
     })
     this.#sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
 
     const module = (code: string) => device.createShaderModule({ code: commonCode + code })
     const cull = module(cullCode)
+    const cover = module(coverCode)
     const tree = module(treeCode)
     const limit = module(limitCode)
     const sphere = module(sphereCode)
@@ -251,16 +268,36 @@ export class Renderer {
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
         ...[1, 2].map(binding => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' as const } })),
-        ...[3, 4, 5, 6, 7, 8].map(binding => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' as const } })),
+        ...[3, 4, 5].map(binding => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' as const } })),
       ],
     })
-    const cullPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#cullLayout] })
+    this.#coverLayouts = {
+      find: device.createBindGroupLayout({
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: {} },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: {} },
+        ],
+      }),
+      use: device.createBindGroupLayout({
+        entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }],
+      }),
+    }
+    const coverLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#coverLayouts.find] })
+    this.#coverPipelines = TILES.map((SIZE, i) =>
+      device.createComputePipeline({
+        layout: coverLayout,
+        compute: i === 0 ? { module: cover, entryPoint: 'smallest' } : { module: cover, entryPoint: 'larger', constants: { SIZE } },
+      }))
+    const cullPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#cullLayout, this.#coverLayouts.use] })
     const compute = (entryPoint: string) =>
       device.createComputePipeline({ layout: cullPipelineLayout, compute: { module: cull, entryPoint } })
     this.#cullEdges = compute('cullEdges')
     this.#cullNodes = compute('cullNodes')
 
-    const treePipeline = (vertex: string, fragment: string, constants = {}, soft = true) =>
+    const treePipeline = (vertex: string, fragment: string, constants = {}, soft = false) =>
       device.createRenderPipeline({
         layout: 'auto',
         vertex: { module: tree, entryPoint: vertex, constants },
@@ -270,8 +307,8 @@ export class Renderer {
         multisample: { count: SAMPLES, alphaToCoverageEnabled: soft },
       })
     this.#edgePipelines = LEVELS.map(([SEGMENTS, PIECES]) => treePipeline('edgeVertex', 'edgeFragment', { SEGMENTS, PIECES }))
-    this.#nodePipeline = treePipeline('nodeVertex', 'nodeFragment')
-    this.#axisPipeline = treePipeline('axisVertex', 'axisFragment', {}, false)
+    this.#nodePipelines = [treePipeline('smallNodeVertex', 'smallNodeFragment'), treePipeline('nodeVertex', 'nodeFragment', {}, true)]
+    this.#axisPipeline = treePipeline('axisVertex', 'axisFragment')
 
     this.#limitPipeline = device.createRenderPipeline({
       layout: 'auto',
@@ -416,7 +453,7 @@ export class Renderer {
       else this.#draw(this.#scale)
     } else if (this.#dense && this.#batches < DENSITY_BATCHES && this.#look.limitSetVisibility !== 'none') {
       this.#draw(1, 'density')
-    } else if ((this.#drawnScale < 1 || (this.#edgesCut && !this.#tree?.partial)) && time - this.#lastMotion > SETTLE_MS) {
+    } else if ((this.#drawnScale < 1 || (this.#edgesRough && !this.#tree?.partial)) && time - this.#lastMotion > SETTLE_MS) {
       if (this.#drawnScale < 1 && this.#strips < STRIPS) this.#drawStrip(this.#strips++)
       else this.#draw(1, 'ready')
     } else if (this.#storeWanted() !== undefined) {
@@ -456,20 +493,21 @@ export class Renderer {
     if (edges > 0) this.#uploadTree(result, edges, vertices)
     this.#reportStatus()
     // The rest of a tree is added when nothing is moving, all at once.
-    if (this.#wholeFor && !partial) this.#edgesCut = true
+    if (this.#wholeFor && !partial) this.#edgesRough = true
     else this.invalidate()
   }
 
   #uploadTree(result: TreeResult, edges: number, vertices: number) {
     let buffers = this.#treeBuffers
     if (!buffers || buffers.edges.size < 8 * edges || buffers.vertices.size < 16 * vertices) {
-      for (const b of buffers ? [buffers.edges, buffers.vertices, ...buffers.visible] : []) b.destroy()
+      for (const b of buffers ? Object.values(buffers) : []) b.destroy()
       // Room to grow, so changing the group rarely reallocates.
       const [e, v] = [edges, vertices].map(n => Math.max(1 << 14, Math.ceil(1.5 * n)))
       buffers = this.#treeBuffers = {
         vertices: this.#storage(16 * v),
         edges: this.#storage(8 * e),
-        visible: [...LEVELS.map(() => this.#storage(4 * e)), this.#storage(4 * v)],
+        visible: this.#storage(4 * LEVELS.length * roomFor(e)),
+        nodes: this.#storage(4 * v),
       }
     }
     this.#device.queue.writeBuffer(buffers.vertices, 0, result.vertices)
@@ -479,18 +517,19 @@ export class Renderer {
     // Bound at their used size, which the shader reads as the array length.
     const vertexData = { buffer: buffers.vertices, size: 16 * vertices }
     const edgeData = { buffer: buffers.edges, size: 8 * edges }
-    const [coarse, medium, fine, thick, nodes] = buffers.visible.map(buffer => ({ buffer }))
+    const nodes = { buffer: buffers.nodes }
+    const room = 4 * roomFor(edges)
     this.#treeBindings = {
       cull: this.#device.createBindGroup({
         layout: this.#cullLayout,
-        entries: [frame, vertexData, edgeData, { buffer: this.#draws }, coarse, medium, fine, thick, nodes].map((resource, binding) => ({
+        entries: [frame, vertexData, edgeData, { buffer: this.#draws }, { buffer: buffers.visible }, nodes].map((resource, binding) => ({
           binding,
           resource,
         })),
       }),
       draw: [
-        ...this.#edgePipelines.map((p, i) => this.#bind(p, 0, { 0: frame, 1: vertexData, 2: edgeData, 3: { buffer: buffers.visible[i] } })),
-        this.#bind(this.#nodePipeline, 0, { 0: frame, 1: vertexData, 3: nodes }),
+        ...this.#edgePipelines.map((p, i) => this.#bind(p, 0, { 0: frame, 1: vertexData, 2: edgeData, 3: { buffer: buffers.visible, offset: i * room, size: room } })),
+        ...this.#nodePipelines.map(p => this.#bind(p, 0, { 0: frame, 1: vertexData, 3: nodes })),
       ],
     }
   }
@@ -618,6 +657,7 @@ export class Renderer {
   #destroyTargets() {
     const t = this.#targets
     for (const texture of t ? [t.color, t.depth, t.front, t.back] : []) texture.destroy()
+    t?.cover.buffer.destroy()
     this.#targets = undefined
   }
 
@@ -636,7 +676,17 @@ export class Renderer {
     const [front, back] = [0, 1].map(() => texture(LIMIT_FORMAT, GPUTextureUsage.TEXTURE_BINDING, 1))
     const side = (view: GPUTexture, look: GPUBuffer) =>
       this.#bind(this.#spherePipeline, 0, { 0: this.#frameUniform, 1: view.createView(), 2: this.#sampler, 3: look })
+    const cover = this.#storage(4 * TILES.reduce((sum, tile) => sum + Math.ceil(width / tile) * Math.ceil(height / tile), 0))
+    const entries = (...resources: GPUBindingResource[]) => resources.map((resource, binding) => ({ binding, resource }))
     return (this.#targets = {
+      cover: {
+        buffer: cover,
+        find: this.#device.createBindGroup({
+          layout: this.#coverLayouts.find,
+          entries: entries({ buffer: this.#frameUniform }, front.createView(), { buffer: this.#lookUniforms.front }, { buffer: cover }, this.#sampler),
+        }),
+        use: this.#device.createBindGroup({ layout: this.#coverLayouts.use, entries: entries({ buffer: cover }) }),
+      },
       color: texture(navigator.gpu.getPreferredCanvasFormat(), 0, SAMPLES),
       depth: texture(DEPTH_FORMAT, 0, SAMPLES),
       front,
@@ -646,7 +696,7 @@ export class Renderer {
   }
 
   // If given a store, the limit set is drawn from there.
-  #writeUniforms(look: Look, scale: number, stored?: number) {
+  #writeUniforms(look: Look, scale: number, off = MIN_OFF, stored?: number) {
     const queue = this.#device.queue
     const { width, height } = this.#canvas
     const { right, up, forward, position, distance, height: above } = this.camera
@@ -662,7 +712,7 @@ export class Renderer {
     set(44, forward, distance)
     set(48, look.background, 0.7)
     set(52, look.foreground, 0.013)
-    f.set([width, height], 56)
+    f.set([width, height, off], 56)
     this.#tree?.generators.forEach((g, i) => set(60 + 4 * i, look.generators[g.label] ?? look.foreground, g.length))
     queue.writeBuffer(this.#frameUniform, 0, f)
 
@@ -850,27 +900,35 @@ export class Renderer {
     const device = this.#device
     const targets = this.#getTargets()
     this.#drawnScale = source === 'stored' ? 0 : scale
-    this.#writeUniforms(look, scale, source === 'stored' ? this.#bestStore() : undefined)
+    const off = source === 'ready' ? MIN_OFF : this.#off
+    this.#writeUniforms(look, scale, off, source === 'stored' ? this.#bestStore() : undefined)
     const encoder = device.createCommandEncoder()
 
     const tree = this.#treeBindings
     const all = this.#tree?.edges ?? 0
     const edges = source === 'ready' && !this.#tree?.partial ? all : Math.min(all, this.#edgeLimit)
-    this.#edgesCut = edges < all
+    this.#edgesRough = edges < all || off > MIN_OFF
+    if (source === 'density' && this.#batches < DENSITY_BATCHES && look.limitSetVisibility !== 'none') this.#fillDensity(encoder)
+    if (source !== 'ready') this.#drawLimit(encoder, scale, source)
+    // After the limit set is drawn, to leave out what it hides.
     if (tree && this.#tree) {
-      const draws = [...LEVELS.map(([segments, pieces]) => pieces * (2 * segments + 4)), 4].flatMap(count => [count, 0, 0, 0])
+      const draws = [...LEVELS.map(([segments, pieces]) => pieces * (2 * segments + (pieces === 1 ? 2 : 4))), ...NODE_CORNERS].flatMap(count => [count, 0, 0, 0])
       device.queue.writeBuffer(this.#draws, 0, new Uint32Array(draws))
       const pass = encoder.beginComputePass()
+      pass.setBindGroup(0, targets.cover.find)
+      for (const [i, pipeline] of this.#coverPipelines.entries()) {
+        pass.setPipeline(pipeline)
+        const [x, y] = [this.#canvas.width, this.#canvas.height].map(n => Math.ceil(Math.ceil(n / TILES[i]) / 8))
+        pass.dispatchWorkgroups(x, y)
+      }
       pass.setBindGroup(0, tree.cull)
+      pass.setBindGroup(1, targets.cover.use)
       pass.setPipeline(this.#cullEdges)
       pass.dispatchWorkgroups(Math.ceil(edges / 64))
       pass.setPipeline(this.#cullNodes)
       pass.dispatchWorkgroups(Math.ceil((this.#tree.vertices * edges) / all / 64))
       pass.end()
     }
-
-    if (source === 'density' && this.#batches < DENSITY_BATCHES && look.limitSetVisibility !== 'none') this.#fillDensity(encoder)
-    if (source !== 'ready') this.#drawLimit(encoder, scale, source)
     let strips = 0
     if ((source === 'exact' || source === 'stored') && this.#storeWanted() !== undefined) {
       strips = source === 'stored' ? this.#storeRate : this.#animated ? ANIMATED_STORE_RATE : MOVING_STORE_RATE
@@ -901,7 +959,7 @@ export class Renderer {
     pass.setBindGroup(1, this.#axisBindings.axes)
     pass.draw(4, 3)
     if (tree) {
-      for (const [i, pipeline] of [...this.#edgePipelines, this.#nodePipeline].entries()) {
+      for (const [i, pipeline] of [...this.#edgePipelines, ...this.#nodePipelines].entries()) {
         pass.setPipeline(pipeline)
         pass.setBindGroup(0, tree.draw[i])
         pass.drawIndirect(this.#draws, 16 * i)
@@ -924,7 +982,7 @@ export class Renderer {
 
     this.#submit(encoder, time => {
       if (source === 'stored' && strips > 0) return this.#adaptStore(time, strips)
-      const current = this.#tree?.edges === all && edges === Math.min(all, this.#edgeLimit)
+      const current = this.#tree?.edges === all && edges === Math.min(all, this.#edgeLimit) && off === this.#off
       if (source !== 'ready' && current && (source !== 'exact' || scale === this.#scale)) this.#adapt(time, edges, all, source === 'exact')
     })
   }
@@ -941,19 +999,23 @@ export class Renderer {
   #adapt(time: number, edges: number, all: number, exact: boolean) {
     if (exact) this.#exactTime = time
     const average = (this.#frameTime = 0.85 * this.#frameTime + 0.15 * time)
-    let scale = this.#scale
-    let limit = this.#edgeLimit
+    let [scale, off, limit] = [this.#scale, this.#off, this.#edgeLimit]
     if (time > SLOW_FRAME * 1.5 || average > SLOW_FRAME) {
       // If it is far too slow, go straight to about the right amount.
       const change = time > 1.5 * SLOW_FRAME ? TARGET_FRAME / time : 0.64
-      if (edges > MIN_EDGES) limit = Math.max(MIN_EDGES, Math.floor(edges * change))
-      else if (exact) scale = Math.max(MIN_SCALE, scale * Math.sqrt(change))
+      const most = MAX_OFF * Math.max(1, this.#canvas.height / MAX_OFF_HEIGHT)
+      if (off < most && edges > MIN_EDGES) off = Math.min(most, off / change)
+      else if (exact && scale > MIN_SCALE) scale = Math.max(MIN_SCALE, scale * Math.sqrt(change))
+      else if (average > CUT_FRAME && edges > MIN_EDGES) limit = Math.max(MIN_EDGES, Math.floor((edges * CUT_FRAME) / 2 / average))
+    } else if (edges < all) {
+      limit = Math.ceil(edges * 1.25)
     } else if (average < FAST_FRAME) {
       if (exact && scale < 1) scale = Math.min(1, scale * 1.25)
-      else if (edges < all) limit = Math.min(all, Math.ceil(edges * 1.25))
+      else if (off > MIN_OFF) off = Math.max(MIN_OFF, off / 1.25)
     }
-    if (scale === this.#scale && limit === this.#edgeLimit) return
+    if (scale === this.#scale && off === this.#off && limit === this.#edgeLimit) return
     this.#scale = scale
+    this.#off = off
     this.#edgeLimit = limit
     // Starting between the two limits, so it takes several frames to change again.
     this.#frameTime = TARGET_FRAME
@@ -965,6 +1027,12 @@ export class Renderer {
 function stretch(m: CMat): number {
   const cosh = Math.max(1, m.reduce((sum, z) => sum + cnormsq(z), 0) / 2)
   return cosh + Math.sqrt(cosh * cosh - 1)
+}
+
+// How much room there is for the edges at each level of detail, as in cull.wgsl. Each has to
+// start at a multiple of 256 bytes.
+function roomFor(edges: number): number {
+  return 64 * Math.ceil(edges / 64)
 }
 
 function faceView(cube: GPUTexture, face: number): GPUTextureView {
