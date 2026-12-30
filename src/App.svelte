@@ -229,72 +229,77 @@
         {/each}
       </select>
     </div>
-    <div class="sidebar-row">
-      <label for="action">Action</label>
-      <select id="action" value="" disabled={actions.running} onchange={e => act(e.currentTarget)}>
-        <option value="" disabled hidden>{actions.message ?? 'Choose an action'}</option>
-        {#each actionList as { action, name, enabled } (action)}
-          <option value={action} disabled={!enabled}>{name}</option>
-        {/each}
-      </select>
-      <button
-        class="undo"
-        disabled={!actions.running && !actions.canUndo}
-        onclick={() => { animateIdx = undefined; if (actions.running) actions.stop(); else actions.undo() }}
-      >
-        {actions.running ? 'Stop' : 'Undo'}
-      </button>
-    </div>
-    <div class="view-toggle" role="group" aria-label="View">
-      <button aria-pressed={!inside} onclick={() => inside = false}>Ball</button>
-      <button aria-pressed={inside} onclick={() => inside = true}>Inside the quotient</button>
-    </div>
-    <div class="view-options">
-      <div class="view-tab" class:hidden={inside}>
-        <div class="sidebar-row">
-          <label for="depth">Depth</label>
-          <StepperInput id="depth" bind:value={depth} min={MIN_DEPTH} max={MAX_DEPTH} />
-        </div>
-        <div class="sidebar-row">
-          <label class="field">
-            Limit set colour
-            <select bind:value={limitSetColor}>
-              <option value="plain">Plain</option>
-              <option value="generator">By generator</option>
-            </select>
-          </label>
-          <label class="field">
-            Limit set visibility
-            <select bind:value={limitSetVisibility}>
-              <option value="none">None</option>
-              <option value="partial">Partial</option>
-              <option value="full">Full</option>
-            </select>
-          </label>
-        </div>
-        <div class="sidebar-row">
-          <label for="domain">Dirichlet domain{!status || status.discrete ? '' : status.outlined ? ' (approx.)' : ' (none)'}</label>
-          <select id="domain" bind:value={domainStyle}>
-            <option value="none">None</option>
-            <option value="plain">Plain</option>
-            <option value="colored">Coloured</option>
-          </select>
-        </div>
-        <div class="sidebar-row">
-          {#each [0, 1] as i}
-            <button onclick={() => toggleAnimate(i)}>
-              {animateIdx === i ? "Stop animation" : `Animate! (${i + 1})`}
-            </button>
+    <div class="actions">
+      <div class="sidebar-row">
+        <label for="action">Action</label>
+        <select id="action" value="" disabled={actions.running} onchange={e => act(e.currentTarget)}>
+          <option value="" disabled hidden>Choose an action</option>
+          {#each actionList as { action, name, enabled } (action)}
+            <option value={action} disabled={!enabled}>{name}</option>
           {/each}
-        </div>
+        </select>
+        <button
+          class="undo"
+          disabled={!actions.running && !actions.canUndo}
+          onclick={() => { animateIdx = undefined; if (actions.running) actions.stop(); else actions.undo() }}
+        >
+          {actions.running ? 'Stop' : 'Undo'}
+        </button>
       </div>
-      <div class="view-tab" class:hidden={!inside}>
-        <dl class="controls">
-          <dt>Look</dt><dd>Drag</dd>
-          <dt>Move</dt><dd>Scroll, pinch, WASD or arrows</dd>
-          <dt>Up, down</dt><dd>E, Q</dd>
-          <dt>Reset</dt><dd>R</dd>
-        </dl>
+      <div class="info" role="status">{actions.message ?? ''}</div>
+    </div>
+    <div class="view">
+      <div class="tabs" role="tablist" aria-label="View">
+        <button id="tab-outside" role="tab" aria-selected={!inside} aria-controls="view-outside" onclick={() => inside = false}>Outside</button>
+        <button id="tab-inside" role="tab" aria-selected={inside} aria-controls="view-inside" onclick={() => inside = true}>Inside</button>
+      </div>
+      <div class="view-options">
+        <div class="view-tab" class:hidden={inside} id="view-outside" role="tabpanel" aria-labelledby="tab-outside">
+          <div class="sidebar-row">
+            <label for="depth">Depth</label>
+            <StepperInput id="depth" bind:value={depth} min={MIN_DEPTH} max={MAX_DEPTH} />
+          </div>
+          <div class="sidebar-row">
+            <label class="field">
+              Limit set colour
+              <select bind:value={limitSetColor}>
+                <option value="plain">Plain</option>
+                <option value="generator">By generator</option>
+              </select>
+            </label>
+            <label class="field">
+              Limit set visibility
+              <select bind:value={limitSetVisibility}>
+                <option value="none">None</option>
+                <option value="partial">Partial</option>
+                <option value="full">Full</option>
+              </select>
+            </label>
+          </div>
+          <div class="sidebar-row">
+            <label for="domain">Dirichlet domain{!status || status.discrete ? '' : status.outlined ? ' (approx.)' : ' (none)'}</label>
+            <select id="domain" bind:value={domainStyle}>
+              <option value="none">None</option>
+              <option value="plain">Plain</option>
+              <option value="colored">Coloured</option>
+            </select>
+          </div>
+          <div class="sidebar-row">
+            {#each [0, 1] as i}
+              <button onclick={() => toggleAnimate(i)}>
+                {animateIdx === i ? "Stop animation" : `Animate! (${i + 1})`}
+              </button>
+            {/each}
+          </div>
+        </div>
+        <div class="view-tab" class:hidden={!inside} id="view-inside" role="tabpanel" aria-labelledby="tab-inside">
+          <dl class="controls">
+            <dt>Look</dt><dd>Drag</dd>
+            <dt>Move</dt><dd>Scroll, pinch, WASD or arrows</dd>
+            <dt>Up, down</dt><dd>E, Q</dd>
+            <dt>Reset</dt><dd>R</dd>
+          </dl>
+        </div>
       </div>
     </div>
     <div class="sidebar-row">
@@ -405,35 +410,69 @@ main {
   }
 }
 
+/* There is always room for a line of text, so that nothing moves when there is some. */
+.actions {
+  flex-shrink: 0;
+
+  .info {
+    margin-top: var(--label-gap);
+    min-height: 1.4em;
+    line-height: 1.4;
+    text-align: center;
+    opacity: 0.7;
+  }
+}
+
 .undo {
   flex: none;
   width: 4.5em;
 }
 
-.view-toggle {
-  display: flex;
+.view {
   flex-shrink: 0;
+}
+
+.tabs {
+  display: flex;
+  /* The tabs overlap the top of the box, so that the open one can cover the line there. */
+  margin-bottom: -1px;
 
   button {
     flex: 1;
     cursor: pointer;
+    border-bottom: none;
+    border-radius: 0;
+    color: color-mix(in srgb, var(--ui-textColor) 65%, transparent);
     &:first-child {
-      border-radius: 4px 0 0 4px;
+      border-top-left-radius: 4px;
     }
     &:last-child {
-      border-left: none;
-      border-radius: 0 4px 4px 0;
+      border-top-right-radius: 4px;
     }
-    &[aria-pressed='true'] {
-      background-color: var(--ui-lightBorder);
+    /* There is only one line between them. */
+    &[aria-selected='false'] {
+      border-color: var(--ui-lightBorder);
+      &:first-child {
+        border-right: none;
+      }
+      &:last-child {
+        border-left: none;
+      }
+    }
+    &[aria-selected='true'] {
+      position: relative;
+      color: inherit;
+      background-color: var(--ui-background);
     }
   }
 }
 
-/* The tabs are on top of each other, so that nothing moves when changing between them. */
+/* The options for each view are on top of each other, so that nothing moves when changing between them. */
 .view-options {
   display: grid;
-  flex-shrink: 0;
+  padding: 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: 0 0 4px 4px;
 }
 
 .view-tab {
@@ -469,10 +508,10 @@ main {
   pointer-events: none;
   font-size: 12px;
   line-height: 1.5;
-  opacity: 0.85;
+  padding: 6px 10px;
+  border-radius: 6px;
   /* Keeps it readable where it overlaps the picture. */
-  -webkit-text-stroke: 3px var(--ui-background);
-  paint-order: stroke fill;
+  background-color: color-mix(in srgb, var(--ui-background) 80%, transparent);
 
   @media screen and (max-width: 600px) {
     font-size: 11px;

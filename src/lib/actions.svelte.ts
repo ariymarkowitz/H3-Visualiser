@@ -99,9 +99,9 @@ export function useActions(read: () => CMat[], write: (gens: CMat[]) => void) {
     stop: finish,
     get running() { return state !== 'still' },
     get canUndo() { return canUndo },
-    // To show instead of the prompt.
+    // What it is doing, or why it couldn't.
     get message() {
-      if (state === 'finding') return 'Finding the way…'
+      if (state === 'finding') return 'Finding a path…'
       return failed && isAt(failed.gens) ? failed.message : undefined
     },
   }

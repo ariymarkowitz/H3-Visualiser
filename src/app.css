@@ -9,19 +9,6 @@
   --matrix-width: 164px;
   --matrix-height: 66px;
   --plane-size: clamp(190px, 26vh, 260px);
-
-  /* Condensed, to fit beside the picture in a short window. */
-  @media screen and (max-height: 885px) and (min-width: 601px) {
-    --font-size: 13px;
-    --control-padding: 0.4em 0.5em;
-    --row-gap: clamp(8px, 8px + (100vh - 640px) * 0.06, 15px);
-    --item-gap: 8px;
-    --label-gap: 3px;
-    --sidebar-width: 290px;
-    --matrix-width: 146px;
-    --matrix-height: 52px;
-    --plane-size: clamp(140px, 140px + (100vh - 640px) * 0.3, 190px);
-  }
 }
 
 body {
