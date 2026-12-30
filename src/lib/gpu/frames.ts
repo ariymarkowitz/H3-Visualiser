@@ -124,10 +124,9 @@ const CELLS = 6 * GRID * GRID
 // The start and end of a list of planes and of a list of pieces, for each cell.
 const HEADER = 4 * CELLS
 
-// A loop or an edge. Its ends are tanh of the distance along it.
+// A part of a loop, or of the axis of a rotation. Its ends are tanh of the distance along it.
 export interface Piece extends Rod {
   radius: number
-  loop: boolean
 }
 
 // How far away a piece is, from the product of its middle with a point and that of its direction. It is
@@ -249,22 +248,18 @@ export class Frames {
   // disks it ends in. So for each frame and each cell of its directions, this has where to find the
   // list of the planes whose disks reach the cell: the start and the end. After those for the cells
   // are the same for the list of pieces that could be seen there. Then come the lists, of places in
-  // the frame's row, and of pieces. The loops come first there. If there is a limit to how far edges are
-  // seen from, the nearest edges to the frame are first, and otherwise they are in order.
+  // the frame's row, and of pieces, nearest first.
   readonly nearby: Uint32Array<ArrayBuffer>
 
   #planes: Point[]
   // For each face, the numbers of its frames, where they are and their entries, if it leads anywhere.
   #into: ({ frame: number; at: Point; entries: number[] }[] | undefined)[]
   #pieces: Piece[]
-  #sorted: boolean
 
   // `ends` are the points at infinity in cusps that each face goes into without any edges.
-  // `reach` is how far edges are seen from, if there is a limit.
-  constructor(faces: Face[], walls: Point[], lines: Line[], pieces: Piece[], ends: (face: Face) => Point[], reach?: number) {
+  constructor(faces: Face[], walls: Point[], lines: Line[], pieces: Piece[], ends: (face: Face) => Point[]) {
     this.#planes = [...faces.map(f => f.normal), ...walls]
     this.#pieces = pieces
-    this.#sorted = !!reach
     this.count = this.#planes.length
     const around = new Map(faces.map(f => [f, [] as Line[]]))
     for (const line of lines) for (const f of new Set(line.faces)) around.get(f)!.push(line)
@@ -308,19 +303,11 @@ export class Frames {
       for (const k of list) lists.push(k)
       return [from, start + lists.length]
     }
-    const samples = pieces.map(p => (p.loop ? [] : pointsAlong(p)))
-    const seen = new Map(faces.map(f => {
-      const near = pieces.flatMap((p, i) => (p.loop || !reach || this.#isNear(f, points.get(f)!, samples[i], reach) ? [i] : []))
-      return [f, near]
-    }))
-    this.frames.forEach(({ face, place }, i) => {
+    this.frames.forEach(({ place }, i) => {
       for (const list of this.#fill(i + 1, place)) ranges.push(...add(list))
       const t = column(lorentz(place), 3)
-      const entries = seen.get(face)!.map(k => {
-        const { p, d, radius } = pieces[k]
-        return pieceEntry(k, nearestOn(pieces[k], -product(t, p), -product(t, d))[1], radius)
-      })
-      const range = add(this.#inOrder(entries))
+      const entries = pieces.map((piece, k) => pieceEntry(k, nearestOn(piece, -product(t, piece.p), -product(t, piece.d))[1], piece.radius))
+      const range = add(entries.sort((a, b) => a - b))
       for (let cell = 0; cell < CELLS; cell++) ranges.push(...range)
     })
     this.nearby = new Uint32Array(start + lists.length)
@@ -341,26 +328,6 @@ export class Frames {
     })
     const ranges = this.nearby.subarray(0, HEADER)
     return { start, ranges, lists: this.nearby.subarray(start, end), exits: this.exits.subarray(0, EXIT_FLOATS * this.count), steps: this.steps.subarray(0, STEP_FLOATS * this.count) }
-  }
-
-  // Whether a piece could be within `reach` of a face, from points on it and on the edges of the face.
-  #isNear(face: Face, edges: Point[], piece: Point[], reach: number): boolean {
-    const limit = Math.cosh(reach + SAMPLING)
-    for (const p of piece) for (const q of edges) if (-product(p, q) < limit) return true
-    // Otherwise, the nearest point of the face can only be the nearest point of its plane.
-    return piece.some(p => {
-      const out = product(p, face.normal)
-      if (Math.abs(out) > Math.sinh(reach + SAMPLING)) return false
-      const foot = plus(p, face.normal, -out)
-      return this.#planes.every(n => product(n, foot) < 0.5 * foot[3])
-    })
-  }
-
-  // Puts a list of pieces in the order that the shader goes through them.
-  #inOrder(entries: number[]): number[] {
-    if (!this.#sorted) return entries
-    const isLoop = (entry: number) => this.#pieces[entry % 65536].loop
-    return [...entries.filter(isLoop), ...entries.filter(e => !isLoop(e)).sort((a, b) => a - b)]
   }
 
   // Which pieces can be seen from a place, for each cell of the directions.
@@ -394,7 +361,7 @@ export class Frames {
         if (away <= angle + extra) lists[cell].push(entry)
       })
     })
-    return lists.map(list => this.#inOrder(list))
+    return lists.map(list => list.sort((a, b) => a - b))
   }
 
   // Fills in the rows of a frame, and returns its lists.

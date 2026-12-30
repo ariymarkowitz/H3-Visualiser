@@ -23,17 +23,13 @@ interface Colors {
 const TAN_HALF_FOV = 0.8
 const UNIFORM_FLOATS = 20 + 12 * MOST_SIGNS
 const FRAME_FLOATS = 32
-// These three match inside.wgsl.
-const EDGE_RADIUS = 0.022
 const LOOP_RADIUS = 0.03
-const ROUND_DISTANCE = 0.8
-// Domains with more faces than this only have round edges up to that distance, as there are too many to
-// check otherwise. So do unfinished ones.
+// This matches inside.wgsl.
+const AXIS_RADIUS = 0.0286
+// Domains with more faces than this are drawn with fewer details far away, to be fast enough. So are
+// unfinished ones.
 const MANY_FACES = 30
 const MAX_PIECES = 128
-// An unfinished domain has many small faces far away. Only edges between this many of the nearest
-// ones are round. The others are only drawn as strips on the faces.
-const ROUND_FACES = 40
 // The shortest edges to draw as strips, in the Klein model.
 const SHORTEST_EDGE = 1e-4
 // How close the camera can get to where the domain is unfinished.
@@ -82,6 +78,12 @@ function extent({ p, d, low: from, high: to, radius }: Piece): [number, number] 
   // It can go on forever, but the GPU can't use that.
   const furthest = Math.min(Math.max(distance(Math.max(low, -40)), distance(Math.min(high, 40))), 40)
   return [Math.cosh(Math.max(0, distance(nearest) - radius)), Math.cosh(furthest + radius)]
+}
+
+// The axes of the rotations that glue the faces.
+function axes(lines: Line[]): ColoredPiece[] {
+  return lines.filter(l => l.axis && l.high - l.low >= 1e-3)
+    .map(({ p, d, low, high }) => ({ p, d, low: low - 0.01, high: high + 0.01, radius: AXIS_RADIUS, color: AXIS_COLOR }))
 }
 
 // Matches Piece in inside.wgsl.
@@ -183,7 +185,6 @@ export class InsideView {
   #unfinished = 0
   #base: CMat | undefined
   #vertex: Point = [0, 0, 0, 1]
-  #loopCount = 0
   #arcLists = 0
   // The columns are unit tangents to the right, up and back, and the camera's place.
   #pose: Matrix = InsideView.#shift([0, 0, 0])
@@ -320,13 +321,10 @@ export class InsideView {
     if (drag !== this.#drag || !this.#avoidWalls()) this.reset()
     this.#drag = drag
 
-    const loops = this.#loops(gens, colors.generators)
     const lines = domainLines(this.#faces, SHORTEST_EDGE)
-    // The edges that go furthest from the middle come first.
-    const pieces = [...loops, ...this.#edges(lines, colors.foreground).sort((a, b) => extent(b)[1] - extent(a)[1])]
-    this.#loopCount = loops.length
+    const pieces = [...this.#loops(gens, colors.generators), ...axes(lines)]
     const cusps = findCusps(this.#faces, [...this.#faces.map(f => f.normal), ...this.#walls], pieces, v => isUnfinished(this.#openings, this.#unfinished, v))
-    const frames = new Frames(this.#faces, this.#walls, lines, pieces, face => cusps.get(face)!.map(c => c.point), this.#many ? ROUND_DISTANCE : undefined)
+    const frames = new Frames(this.#faces, this.#walls, lines, pieces, face => cusps.get(face)!.map(c => c.point))
     this.#frames = frames
     // The planes that meet each face.
     const neighbors: number[] = []
@@ -471,7 +469,6 @@ export class InsideView {
     f.set([...colors.background, (2 * TAN_HALF_FOV) / height, ...colors.foreground], 0)
     u[7] = frames.count
     f.set([width, height], 8)
-    u[10] = this.#loopCount
     f.set(negated(this.#vertex), 12)
     u[16] = this.#unfinished
     f[17] = this.#reach && Math.cosh(this.#reach)
@@ -570,7 +567,7 @@ export class InsideView {
         }
       }
       for (const { p, d, low, high } of copies) {
-        out.push({ p, d, low: Math.tanh(low), high: Math.tanh(high), radius: LOOP_RADIUS, loop: true, color: colors[2 * index] ?? [0.5, 0.5, 0.5] })
+        out.push({ p, d, low: Math.tanh(low), high: Math.tanh(high), radius: LOOP_RADIUS, color: colors[2 * index] ?? [0.5, 0.5, 0.5] })
       }
     })
     return out
@@ -602,16 +599,6 @@ export class InsideView {
     const along = plus(times(d, cosh), p, sinh)
     const e = plus(along, q, product(along, q))
     return { p: q, d: times(e, 1 / Math.sqrt(product(e, e))), low: low - t, high: high - t }
-  }
-
-  // The edges of the domain, and the axes of rotations through its faces.
-  #edges(lines: Line[], foreground: RGB): ColoredPiece[] {
-    const near = new Set(this.#reach ? this.#faces.slice(0, ROUND_FACES) : this.#faces)
-    return lines.filter(l => l.high - l.low >= 1e-3 && l.faces.every(f => near.has(f))).map(({ p, d, low, high, axis }) => {
-      const color = axis ? AXIS_COLOR : foreground.map(x => 0.6 * x + 0.2)
-      const radius = axis ? 1.3 * EDGE_RADIUS : EDGE_RADIUS
-      return { p, d, low: low - 0.01, high: high + 0.01, radius, loop: false, color: color as RGB }
-    })
   }
 
   // Colors the parts of the sphere at infinity in the domain, with one color for each surface

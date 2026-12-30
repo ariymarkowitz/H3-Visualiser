@@ -22,9 +22,8 @@ struct Inside {
   // How many planes a ray can leave by: the faces, and the walls in front of unfinished parts.
   planeCount: u32,
   viewport: vec2f,
-  loopCount: u32,
   // This keeps the next one in line.
-  spare: u32,
+  spare: vec2u,
   // The vertex of the tree, with t negated.
   vertex: vec4f,
   // How many of the openings are unfinished. They come first.
@@ -80,7 +79,7 @@ struct Step {
   face: f32,
 }
 
-// A piece of a loop, or an edge or axis, inside the domain.
+// A piece of a loop, or of the axis of a rotation, inside the domain.
 struct Piece {
   // The ends at infinity of the line through it, as pairs of complex numbers. If one point on it is P,
   // with the unit tangent D, these are for P + D and P - D.
@@ -96,7 +95,6 @@ struct Piece {
 @group(0) @binding(0) var<uniform> inside: Inside;
 // The camera's comes first.
 @group(0) @binding(1) var<storage, read> frames: array<Frame>;
-// The loops, and then the edges of the domain, starting with those that go furthest from the middle.
 @group(0) @binding(2) var<storage, read> pieces: array<Piece>;
 // Colors for each part of the sphere at infinity, on an octahedral map.
 @group(0) @binding(3) var<storage, read> sky: array<u32>;
@@ -134,12 +132,11 @@ const CELLS = 6 * GRID * GRID;
 const HEADER = 4 * CELLS;
 const ARC_GRID = 8;
 const MAX_CROSSINGS = 64;
-const EDGE_RADIUS = 0.022;
+// How far the dark line along an edge goes on each side of it, and then the color of the face.
+const EDGE = 0.022;
 const BAND = 0.07;
-// Edges further than this many faces away are only drawn as strips on the faces.
-const ROUND_CROSSINGS = 4;
-// Or in a domain with many small faces, those further than this distance. This matches inside.ts.
-const ROUND_DISTANCE = 0.8;
+// This matches inside.ts.
+const AXIS_RADIUS = 0.0286;
 const DISTANCE_STEPS = 256.0;
 // Rays that miss the sky by less than this only just miss it, as an angle.
 const GRAZES = 0.01;
@@ -605,12 +602,15 @@ fn shade(color: vec3f, facing: f32) -> vec3f {
   return color * (0.35 + 0.65 * facing) + 0.25 * pow(facing, 24.0);
 }
 
-// The color of an edge this far away, which gets flatter. With many faces, this is the same for a round one
-// as for one that is only a strip on a face, so that it doesn't show where one changes to the other.
-fn edgeColor(facing: f32, distance: f32) -> vec3f {
-  let flat = mix(inside.foreground, vec3f(0.5), 0.55 - 0.3 * facing);
-  if (!MANY_FACES) { return flat; }
-  return mix(shade(0.6 * inside.foreground + 0.2, facing), flat, smoothstep(0.5, 3.0, distance));
+// The color of the lines that aren't lit, such as those around the sky.
+fn edgeColor() -> vec3f {
+  return mix(inside.foreground, vec3f(0.5), 0.3);
+}
+
+// The color of the line along an edge of a face. It is lit from the camera, so it is brighter where the ray
+// meets the face more directly.
+fn edgeLight(direct: f32) -> vec3f {
+  return shade(0.6 * inside.foreground + 0.2, min(direct, 1.0));
 }
 
 fn look(offset: vec2f) -> vec3f {
@@ -638,6 +638,7 @@ fn look(offset: vec2f) -> vec3f {
   var wallAt = -1.0;
   var wallAway = 0.0;
   var wallLine = 0.0;
+  var wallEdge = vec3f(0.0);
   // Whether it only just missed the sky.
   var grazed = false;
   // Whether it is going down a cusp to the sky.
@@ -785,34 +786,26 @@ fn look(offset: vec2f) -> vec3f {
       if (unfinished) { rim = 0.0; }
     }
 
-    // The loops and the vertex, which are solid.
+    // The loops, the axes and the vertex, which are solid.
     var solid = vec3f(0.0);
     var facing = -1.0;
-    var roundEdge = false;
     // How near and far from the middle this piece of the ray gets.
     let reached = 1.001 * nearest * cosh(min(max(abs(begin), abs(end)), 40.0));
     let closest = 0.999 * nearest * cosh(clamp(0.0, begin, end));
     // Distances along it as tanh.
     let start = tanh(begin);
     var u = tanh(min(end, 40.0));
-    // The same for how far the edges are round.
-    var roundEnd = select(-1.0, 1.0, n < ROUND_CROSSINGS);
-    if (MANY_FACES) { roundEnd = tanh(begin + ROUND_DISTANCE - travelled); }
-    // How far from the frame it could meet one of those, and a loop.
-    let furthestEdge = DISTANCE_STEPS * (acosh(max(0.5 * (E.w + F.w), 1.0)) + max(ROUND_DISTANCE - travelled, 0.0)) + 1.0;
-    let furthestLoop = select(1e9, DISTANCE_STEPS * asinh(limit) + 1.0, hit >= 0);
+    // How far from the frame it could meet one of those.
+    let furthestPiece = select(1e9, DISTANCE_STEPS * asinh(limit) + 1.0, hit >= 0);
     let piecesEnd = nearby[list + 2 * CELLS + 1];
     for (var k = nearby[list + 2 * CELLS]; k < piecesEnd; k++) {
       // The number of the piece, and above that, how far from the frame it is.
       let entry = nearby[k];
       let i = entry & 0xffffu;
       let away = f32(entry >> 16u);
-      let isEdge = i >= inside.loopCount;
-      if (isEdge && roundEnd <= start) { break; }
-      if (isEdge && MANY_FACES && away > furthestEdge) { break; }
-      if (!isEdge && away > furthestLoop) { continue; }
+      // The rest are even further.
+      if (away > furthestPiece) { break; }
       let reach = pieces[i].ends;
-      if (isEdge && !MANY_FACES && reach.w < closest) { break; }
       if (reach.z > reached || reach.w < closest) { continue; }
       let color = pieces[i].color;
       let radius = color.w;
@@ -830,7 +823,7 @@ fn look(offset: vec2f) -> vec3f {
       let root = sqrt(square);
       let z = r / (half + root);
       let at = (z - 1.0) / (z + 1.0);
-      if (at <= start || at >= u || (isEdge && at >= roundEnd)) { continue; }
+      if (at <= start || at >= u) { continue; }
       let c = z * e + f;
       let along = (c.y - c.x) / (c.y + c.x);
       if (along < reach.x || along > reach.y) { continue; }
@@ -838,8 +831,6 @@ fn look(offset: vec2f) -> vec3f {
       solid = color.rgb;
       // How directly the ray meets the tube.
       facing = root / sinh(2.0 * radius);
-      // The axes of rotations are thicker, and keep their color.
-      roundEdge = isEdge && radius < 1.1 * EDGE_RADIUS;
     }
     let ball = cosh(VERTEX_RADIUS) * cosh(VERTEX_RADIUS);
     let a = -dot(P0, inside.vertex);
@@ -850,15 +841,12 @@ fn look(offset: vec2f) -> vec3f {
       if (at > start && at < u) {
         u = at;
         solid = mix(inside.foreground, vec3f(0.5), 0.5);
-        roundEdge = false;
         facing = -(b + at * a) / sqrt(1.0 - at * at) / sinh(VERTEX_RADIUS);
       }
     }
     if (facing >= 0.0) {
       travelled += atanh(u) - begin;
-      var shaded = shade(solid, min(facing, 1.0));
-      if (MANY_FACES && roundEdge) { shaded = edgeColor(min(facing, 1.0), travelled); }
-      color += through * mix(inside.background, shaded, clearness(travelled, through, faint));
+      color += through * mix(inside.background, shade(solid, min(facing, 1.0)), clearness(travelled, through, faint));
       through = 0.0;
       break;
     }
@@ -913,7 +901,7 @@ fn look(offset: vec2f) -> vec3f {
         if (other >= 0) { color = mix(color, frames[other].color.rgb, 0.5 - 0.5 * detail); }
         paint = mix(paint, color, band);
       }
-      paint = mix(paint, mix(inside.foreground, vec3f(0.5), 0.3), line);
+      paint = mix(paint, edgeColor(), line);
       // A ray that only just gets past a face goes very far first, and would be a speck of fog. So this
       // isn't much further than the middle of this copy of the domain is.
       // Where the sky is too narrow to see, it is as far away as where the walls beside it seem to meet, so
@@ -928,7 +916,7 @@ fn look(offset: vec2f) -> vec3f {
     if (rim > 0.0) {
       let face = i32(steps[row + hit].face);
       if (face >= 0) {
-        color += through * rim * mix(inside.background, mix(frames[face].color.rgb, mix(inside.foreground, vec3f(0.5), 0.3), rimLine), clearness(travelled, through, faint));
+        color += through * rim * mix(inside.background, mix(frames[face].color.rgb, edgeColor(), rimLine), clearness(travelled, through, faint));
         through *= 1.0 - rim;
       }
     }
@@ -938,7 +926,7 @@ fn look(offset: vec2f) -> vec3f {
     var clear = clearness(travelled, through, faint);
     // The width of the ray, for each unit of distance across it.
     var thickness = inside.pixel / f32(SAMPLES) * sinh(travelled);
-    let line = mix(inside.foreground, vec3f(0.5), 0.3);
+    let line = edgeColor();
 
     var next = i32(steps[row + hit].face);
     if (next < 0 && !UNFINISHED) {
@@ -963,11 +951,12 @@ fn look(offset: vec2f) -> vec3f {
         if (sine > 1e-6) { edge = max(edge, dot(other, X) * inverseSqrt(sine)); }
       }
       let away = dot(plane, V);
-      let core = covered(asinh(max(-edge, 0.0)), EDGE_RADIUS, thickness / clamp(away, 0.15, 1.0));
+      let core = covered(asinh(max(-edge, 0.0)), EDGE, thickness / clamp(away, 0.15, 1.0));
       travelled -= passed;
       wallAt = passed;
       wallAway = away;
       wallLine = core;
+      wallEdge = edgeLight(away);
       break;
     }
 
@@ -1024,51 +1013,28 @@ fn look(offset: vec2f) -> vec3f {
     let V = 0.5 * (E - F);
     let paired = frames[next].color;
 
-    // How far it is to the nearest edge of the face, as sinh of the distance, and how fast the ray
-    // goes towards that, along the face.
+    // How far outside the nearest edge of the face it is, as sinh of the distance.
     var edge = -1e9;
-    var across = 0.0;
     // The frame can have changed since.
     let near = vec2u(frames[next].neighbors.xy);
     for (var j = near.x; j < near.y; j++) {
       let other = neighbors[j];
       let cosine = lorentz(plane, other);
       let sine = 1.0 - cosine * cosine;
-      if (sine > 1e-6) {
-        let away = dot(other, X) * inverseSqrt(sine);
-        if (away > edge) {
-          edge = away;
-          across = (dot(other, V) - cosine * dot(plane, V)) * inverseSqrt(sine);
-        }
-      }
+      if (sine > 1e-6) { edge = max(edge, dot(other, X) * inverseSqrt(sine)); }
     }
     edge = asinh(max(-edge, 0.0));
     let direct = abs(dot(plane, V));
     let width = thickness / clamp(direct, 0.15, 1.0);
-    // How close the ray gets to the middle of the edge. So it looks like a rod from any side. After a
-    // distance s along the ray, sinh² of that is (a tanh² s - 2 b tanh s + c) / (1 - tanh² s), where b² is
-    // ac - d. This is the least it can be.
-    let c = sinh(edge) * sinh(edge);
-    let split = direct * direct + across * across - c;
-    let d = direct * direct * c;
-    let root = sqrt(split * split + 4.0 * d);
-    let closestToEdge = asinh(sqrt(max(select(0.5 * (root - split), 2.0 * d / (root + split), split > 0.0), 0.0)));
-    let round = sqrt(max(1.0 - pow(closestToEdge / EDGE_RADIUS, 2.0), 0.0));
-    // That can be behind where this piece of the ray starts, or far past the face, if the ray is almost
-    // along the face.
-    let lowest = sinh(closestToEdge);
-    let nearestAt = atanh(clamp(sinh(edge) * across / max(direct * direct + across * across + lowest * lowest, 1e-12), -0.99999, 0.99999));
-    let core = select(0.0, covered(closestToEdge, EDGE_RADIUS, thickness), nearestAt > -passed && nearestAt < 1.0);
+    let core = covered(edge, EDGE, width);
     let band = covered(edge, BAND, width);
-    // A round edge faces the camera less if the ray goes more along it.
-    let slant = select(1.0, min(sqrt(direct * direct + across * across), 1.0), MANY_FACES);
-    var paint = mix(paired.rgb, edgeColor(round * slant, travelled), core);
+    var paint = mix(paired.rgb, edgeLight(direct), core);
     var alpha = max(core, 0.6 * band);
     if (paired.w > 0.0) {
       let turn = frames[next].turn;
       let Y = 0.5 * (scale.x * atInfinity(act(turn, ahead)) + scale.y * atInfinity(act(turn, behind)));
       let away = sqrt(max(-lorentz(X, Y) - 1.0, 0.0) / (2.0 * paired.w));
-      let axis = covered(away, 1.3 * EDGE_RADIUS, width);
+      let axis = covered(away, AXIS_RADIUS, width);
       paint = mix(paint, AXIS_COLOR, axis);
       alpha = max(alpha, axis);
     }
@@ -1117,7 +1083,7 @@ fn look(offset: vec2f) -> vec3f {
       }
       paint *= sign.shadow;
     }
-    paint = mix(paint, mix(inside.foreground, vec3f(0.5), 0.3), wallLine);
+    paint = mix(paint, wallEdge, wallLine);
     return color + through * mix(inside.background, paint, clearness(travelled + wallAt, through, faint));
   }
   return color + through * inside.background;
