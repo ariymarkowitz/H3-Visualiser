@@ -72,7 +72,7 @@ function run(core: Core, request: Request): Result {
     proof: ([undefined, 'jorgensen', 'rotation', 'translations', 'fixed point'] as const)[core.indiscrete_proof()],
     imprecise: !!core.domain_imprecise(),
     type: name ? { name, details: details.map(d => d.split('\t') as [string, string]) } : undefined,
-    guess: ([undefined, 'finite', 'singly', 'doubly', 'full', 'part', 'infinite'] as const)[core.group_guess()],
+    guess: ([undefined, 'finite', 'singly', 'doubly', 'full', 'part', 'infinite', 'one end'] as const)[core.group_guess()],
     full: !!core.limit_set_full(),
   }
 }

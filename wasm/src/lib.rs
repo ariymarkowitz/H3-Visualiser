@@ -111,6 +111,7 @@ getters! {
         Some(Guess::FullLimitSet) => 4,
         Some(Guess::PartLimitSet) => 5,
         Some(Guess::GeometricallyInfinite) => 6,
+        Some(Guess::OneDegenerateEnd) => 7,
     };
     class_ptr: *const u8 = |s| s.class.as_ptr();
     class_len: usize = |s| s.class.len();

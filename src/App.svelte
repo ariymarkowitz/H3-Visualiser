@@ -31,11 +31,12 @@
 
   const guesses = {
     finite: 'Looks geometrically finite',
-    singly: 'Looks singly degenerate',
-    doubly: 'Looks doubly degenerate',
+    singly: 'Looks geometrically infinite',
+    doubly: 'Looks geometrically infinite',
     full: 'Looks geometrically infinite',
     part: 'Looks geometrically infinite',
     infinite: 'Looks geometrically infinite',
+    'one end': 'Looks geometrically infinite',
   }
   const guessedLimitSets = {
     finite: undefined,
@@ -44,7 +45,10 @@
     full: 'looks like the whole sphere',
     part: 'looks like part of the sphere',
     infinite: undefined,
+    'one end': 'looks like the whole sphere',
   }
+  // Those that can be counted.
+  const degenerateEnds: Partial<Record<keyof typeof guesses, string>> = { singly: '1', doubly: '2', 'one end': '1' }
 
   const proofs = {
     jorgensen: 'breaks Jørgensen’s inequality',
@@ -63,7 +67,9 @@
       return [...status.type?.details ?? [], ['Dirichlet domain', status.faces > 0 ? `${status.faces} faces` : 'whole ball']]
     }
     const limitSet = status.guess && guessedLimitSets[status.guess]
+    const ends = status.guess && degenerateEnds[status.guess]
     return [
+      ...ends ? [['Degenerate ends', ends] as [string, string]] : [],
       ...limitSet ? [['Limit set', limitSet] as [string, string]] : [],
       ['Dirichlet domain', status.outlined ? `unfinished at ${status.faces} faces` : 'none found'],
     ]

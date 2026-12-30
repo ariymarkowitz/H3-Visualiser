@@ -84,7 +84,7 @@ export interface DomainResult {
   // values of finer details.
   type: { name: string; details: [string, string][] } | undefined
   // What kind of group it looks like, if there is neither a domain nor a proof.
-  guess: 'finite' | 'singly' | 'doubly' | 'full' | 'part' | 'infinite' | undefined
+  guess: 'finite' | 'singly' | 'doubly' | 'full' | 'part' | 'infinite' | 'one end' | undefined
   // Whether the limit set is the whole sphere.
   full: boolean
 }
