@@ -2,7 +2,7 @@ import { CoreWorker, packMatrices, type DomainRequest, type DomainResult, type M
 import { lorentz } from '../math/h3-math'
 import { cequal, cnormsq, mId, minv, mmul, mnormalize, mpow, type CMat, type Vec3 } from '../math/math'
 import { OrbitCamera, TAN_HALF_FOV } from './camera'
-import { gluingSymbols, readFaces, symbolShapes, times, wordColor, type Face } from './faces'
+import { gluingSymbols, readFaces, symbolShapes, times, UNFINISHED_COLOR, wordColor, type Face } from './faces'
 import { InsideView } from './inside'
 import commonCode from './common.wgsl?raw'
 import domainCode from './domain.wgsl?raw'
@@ -141,7 +141,6 @@ const DOMAIN_RINGS = 12
 const DOMAIN_OPACITY = 0.13
 const COLORED_OPACITY = 0.2
 // Of the parts of a colored domain that would change if more faces were found.
-const UNFINISHED_COLOR: RGB = [1, 0.05, 0.55]
 const SYMBOL_FLOATS = 20
 // 6 for each cell in domain.wgsl.
 const SYMBOL_VERTICES = 6 * 8 * 8
@@ -787,11 +786,10 @@ export class Renderer {
         }
         colors.push(...color, reached)
       }
-      if (domain.complete) {
-        for (const { face, middle, right, up, size, mirrored, shape } of gluingSymbols(faces, middles)) {
-          const ink = wordColor(face.word).map((x, k) => 0.4 * x + 0.6 * look.foreground[k])
-          symbols.push(...middle, ...right, ...up, ...ink, shape, size, +mirrored, 0, 0)
-        }
+      const nextCuts = Array.from({ length: cuts.length / 4 }, (_, i) => [...cuts.subarray(4 * i, 4 * i + 4)])
+      for (const { face, middle, right, up, size, mirrored, shape } of gluingSymbols(faces, middles, nextCuts)) {
+        const ink = wordColor(face.word).map((x, k) => 0.4 * x + 0.6 * look.foreground[k])
+        symbols.push(...middle, ...right, ...up, ...ink, shape, size, +mirrored, 0, 0)
       }
     } else {
       for (let i = 0; i < rims.length; i += 16) colors.push(...look.domain, 0)

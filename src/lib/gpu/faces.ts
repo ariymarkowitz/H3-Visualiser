@@ -27,6 +27,8 @@ export interface Rod {
 // Part of an edge of the domain, or of the axis of a rotation.
 export interface Line extends Rod {
   axis: boolean
+  // The faces that meet there. Both are the same if a face is folded there.
+  faces: [Face, Face]
 }
 
 export interface Face {
@@ -37,13 +39,16 @@ export interface Face {
   // The word of the element or its inverse, whichever comes first, so that paired faces agree.
   // Long ones are cut short.
   word: string
-  // The face this one is glued to, which can be itself. Only known if the domain is finished.
+  // The face this one is glued to, which can be itself. If the domain isn't finished, it may not
+  // have been found.
   pair?: Face
   // Whether this is the first of the pair. That depends on the words, not on where the faces are.
   first: boolean
 }
 
 export const AXIS_COLOR: RGB = [1, 0.72, 0.1]
+// For the parts of a domain that would change if more faces were found.
+export const UNFINISHED_COLOR: RGB = [1, 0.05, 0.55]
 
 // Whether an isometry is a rotation.
 export function turns(m: CMat): boolean {
@@ -101,6 +106,9 @@ function hue(h: number): RGB {
   return [part(0), part(1), part(2)]
 }
 
+// How far a face can be from where its pair goes, from rounding.
+const PAIR_EPS = 1e-4
+
 // The faces of a domain. If it isn't finished, they are those found so far.
 export function readFaces(domain: DomainResult): Face[] {
   const steps = new Float32Array(domain.steps)
@@ -108,7 +116,7 @@ export function readFaces(domain: DomainResult): Face[] {
   const letters = new Uint32Array(domain.words)
   const read = (at: number, count: number) =>
     Array.from({ length: Math.min(count, WORD_LETTERS) }, (_, i) => (letters[at + (i >> 4)] >>> (2 * (i & 15))) & 3).join('')
-  const faces: Face[] = Array.from({ length: domain.faceCount }, (_, i) => {
+  const found: Face[] = Array.from({ length: domain.faceCount }, (_, i) => {
     const s = steps.subarray(16 * i, 16 * i + 16)
     // The face is halfway between the middle and this point of its orbit.
     const [x, y, z] = [-s[1], -s[2], -s[3]]
@@ -122,35 +130,40 @@ export function readFaces(domain: DomainResult): Face[] {
     const element = mnormalize([4, 6, 8, 10].map(j => ({ re: s[j], im: s[j + 1] })) as CMat)
     return { normal: times([x, y, z, rise], 1 / Math.sqrt(2 * rise)), element, pairing: lorentz(element), word, first: own === word }
   })
-  if (!domain.complete) return faces
+  // Rounding error can give the same face twice if the domain isn't finished.
+  const near = (a: Point, b: Point, eps: number) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 + (a[3] - b[3]) ** 2 < (eps * a[3]) ** 2 + eps ** 2
+  const faces = domain.complete ? found : found.filter((f, i) => !found.slice(0, i).some(g => near(f.normal, g.normal, PAIR_EPS)))
   // If the isometries have relations, paired faces can be found by different words.
   const paired = faces.map(face => {
-    const off = (other: Face) => {
-      // The paired face is where the outside of this one goes.
-      const image = times(apply(face.pairing, face.normal), -1)
-      return Math.hypot(...image.map((x, i) => x - other.normal[i]))
-    }
-    return faces.reduce((a, b) => (off(b) < off(a) ? b : a))
+    // The paired face is where the outside of this one goes.
+    const [x, y, z, t] = times(apply(face.pairing, face.normal), -1)
+    let [best, least] = [-1, Infinity]
+    faces.forEach(({ normal: n }, j) => {
+      const off = (n[0] - x) ** 2 + (n[1] - y) ** 2 + (n[2] - z) ** 2 + (n[3] - t) ** 2
+      if (off < least) [best, least] = [j, off]
+    })
+    return domain.complete || least < PAIR_EPS ** 2 * (x * x + y * y + z * z) ? best : -1
   })
-  const words = faces.map((face, i) => firstWord(face.word, paired[i].word))
+  const words = faces.map((face, i) => (paired[i] < 0 ? face.word : firstWord(face.word, faces[paired[i]].word)))
   const own = faces.map((face, i) => face.first && face.word === words[i])
   faces.forEach((face, i) => {
-    const j = faces.indexOf(paired[i])
+    const j = paired[i]
+    if (j < 0 || (!domain.complete && paired[j] !== i)) return
     face.word = words[i]
-    face.pair = paired[i]
+    face.pair = faces[j]
     face.first = own[i] === own[j] ? i <= j : own[i]
   })
   return faces
 }
 
 // The edges of the domain, and the axes of rotations through its faces. The ends are given as tanh
-// of the distance.
-export function domainLines(faces: Face[]): Line[] {
+// of the distance. Leaves out any shorter than this in the Klein model.
+export function domainLines(faces: Face[], shortest = 1e-3): Line[] {
   const out: Line[] = []
   const normals = faces.map(f => f.normal)
   const middles: Point[] = []
   // The part in the domain of the line where these planes meet.
-  const add = (a: Point, b: Point, axis: boolean) => {
+  const add = (a: Point, b: Point, axis: boolean, sides: [Face, Face]) => {
     const cosine = product(a, b)
     if (1 - cosine * cosine < 1e-9) return
     // The nearest point of the line to the middle of the domain, by removing the normals.
@@ -171,8 +184,8 @@ export function domainLines(faces: Face[]): Line[] {
         if (at > 0) return
       } else if (speed > 0) high = Math.min(high, -at / speed)
       else low = Math.max(low, -at / speed)
+      if (high - low < shortest) return
     }
-    if (high - low < 1e-3) return
     // If more than two faces meet there, it is found more than once.
     const middle = plus(p, along, (low + high) / 2)
     const size = Math.sqrt(-product(middle, middle)) || 1
@@ -180,26 +193,28 @@ export function domainLines(faces: Face[]): Line[] {
       if (!axis) return
     }
     middles.push(times(middle, 1 / size))
-    out.push({ p, d: along, low, high, axis })
+    out.push({ p, d: along, low, high, axis, faces: sides })
   }
-  faces.forEach(({ normal, element, pairing }, i) => {
-    for (const other of normals.slice(i + 1)) {
+  faces.forEach((face, i) => {
+    const { normal, element, pairing } = face
+    for (const [j, other] of normals.entries()) {
+      if (j <= i) continue
       // The faces on each side of an axis are paired.
       const image = times(apply(pairing, normal), -1)
-      add(normal, other, Math.hypot(...image.map((x, k) => x - other[k])) < 1e-3 && turns(element))
+      add(normal, other, Math.hypot(...image.map((x, k) => x - other[k])) < 1e-3 && turns(element), [face, faces[j]])
     }
     // A half turn swaps the sides of its axis within the face, so it moves the middle of the
     // domain straight across it.
     if (turns(element) && Math.hypot(element[0].re + element[3].re) < 1e-4) {
       const [r, s] = halfTurn(pairing)
-      if (r && s) add(r, s, true)
+      if (r && s) add(r, s, true, [face, face])
     }
   })
   return out
 }
 
 // These look different however they are turned or mirrored, and don't look like each other.
-const LETTERS = 'FRGPLQ4kah2t&?'
+const LETTERS = 'FRGPLQ4kah2t&?eg£€¶ξ'
 
 // Something drawn on a face, to show how it is glued to its pair.
 export interface FaceSymbol {
@@ -221,11 +236,13 @@ const MAX_ARROW = 0.6
 // How much of the space around its middle a symbol can take up.
 const SYMBOL_ROOM = 0.85
 
-// Finds where to put a symbol on each face of a finished domain, given a point on each in the Klein
-// model. Paired faces have the same letter. It is moved from one to the other by the isometry that
+// Finds where to put a symbol on each face of a domain, given a point on each in the Klein model.
+// If it isn't finished, they stay away from where it would be cut next, given as planes n·x = off.
+// Paired faces have the same letter. It is moved from one to the other by the isometry that
 // glues them, so it covers the same points. A face can only be glued to itself by a half turn around
 // a line in it, which folds it over. Those have an arrow across that line instead.
-export function gluingSymbols(faces: Face[], middles: Map<Face, number[]>): FaceSymbol[] {
+export function gluingSymbols(faces: Face[], middles: Map<Face, number[]>, cuts: number[][]): FaceSymbol[] {
+  const edges = [...faces.map(f => f.normal), ...cuts.map(c => times(c, 1 / Math.sqrt(1 - c[3] ** 2)))]
   const out: FaceSymbol[] = []
   const used = new Set<number>()
   const firsts = faces.filter(f => f.first && f.pair && middles.has(f)).sort((a, b) => wordNumber(a.word) - wordNumber(b.word))
@@ -250,11 +267,14 @@ export function gluingSymbols(faces: Face[], middles: Map<Face, number[]>): Face
     if (determinant([right, up, normal, middle]) < 0) right = times(right, -1)
 
     let size = folded ? MAX_ARROW : MAX_SYMBOL
-    for (const other of faces) {
-      const cosine = product(normal, other.normal)
-      if (other === face || cosine * cosine > 1 - 1e-6) continue
-      const away = -product(other.normal, middle) / Math.sqrt(1 - cosine * cosine)
-      size = Math.min(size, (SYMBOL_ROOM * away) / Math.sqrt(1 + away * away))
+    // If the domain is finished, both faces have the same shape.
+    for (const [on, at] of [[normal, middle], [face.pair!.normal, apply(pairing, middle)]]) {
+      for (const edge of edges) {
+        const cosine = product(on, edge)
+        if (edge === on || cosine * cosine > 1 - 1e-6) continue
+        const away = -product(edge, at) / Math.sqrt(1 - cosine * cosine)
+        size = Math.min(size, (SYMBOL_ROOM * away) / Math.sqrt(1 + away * away))
+      }
     }
     if (!(size > 1e-3)) continue
 
@@ -262,8 +282,10 @@ export function gluingSymbols(faces: Face[], middles: Map<Face, number[]>): Face
       out.push({ face, middle, right, up, size, mirrored: false, shape: LETTERS.length })
       continue
     }
+    // With too many faces, they have to be used again, but the colors are still different.
+    if (used.size === LETTERS.length) used.clear()
     let shape = wordNumber(face.word) % LETTERS.length
-    for (let i = 0; i < LETTERS.length && used.has(shape); i++) shape = (shape + 1) % LETTERS.length
+    while (used.has(shape)) shape = (shape + 1) % LETTERS.length
     used.add(shape)
     out.push({ face, middle, right, up, size, mirrored: false, shape })
     out.push({ face: face.pair!, middle: apply(pairing, middle), right: apply(pairing, right), up: apply(pairing, up), size, mirrored: true, shape })

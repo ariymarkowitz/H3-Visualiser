@@ -331,11 +331,15 @@ impl Polyhedron {
     /// all of them.
     fn next_cuts(&self, active: &[Element]) -> Vec<[f32; 4]> {
         let mut out: Vec<[f32; 4]> = vec![];
+        // With rounding error, a product can be an element that is already a face.
+        let same = |p: &[f32; 4], q: &[f32; 4]| (0..4).all(|k| (p[k] - q[k]).abs() < 1e-5);
+        let plane = |n: V3, off: f64| [n[0] as f32, n[1] as f32, n[2] as f32, off as f32];
+        let faces: Vec<_> = active.iter().map(|e| bisector(&e.m)).map(|(n, off, _)| plane(n, off)).collect();
         for (i, j) in self.mismatches(active) {
             let (n, off, cosh) = bisector(&active[i].m.mul(&active[j].m));
             if cosh >= MIN_COSH && self.is_cut_by(n, off) {
-                let plane = [n[0] as f32, n[1] as f32, n[2] as f32, off as f32];
-                if !out.iter().any(|p| (0..4).all(|k| (p[k] - plane[k]).abs() < 1e-6)) {
+                let plane = plane(n, off);
+                if !faces.iter().chain(&out).any(|p| same(p, &plane)) {
                     out.push(plane);
                 }
             }

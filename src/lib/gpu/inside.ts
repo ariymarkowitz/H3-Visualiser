@@ -1,7 +1,7 @@
 import type { DomainResult } from '../core/core'
 import { lorentz } from '../math/h3-math'
 import { cconj, cmul, cnorm, cnormsq, csqrt, csub, det, minv, mmul, mnormalize, type CMat } from '../math/math'
-import { apply, AXIS_COLOR, column, compose, domainLines, negated, plus, product, readFaces, times, turns, wordColor, type Face, type Matrix, type Point, type Rod } from './faces'
+import { apply, AXIS_COLOR, column, compose, domainLines, negated, plus, product, readFaces, times, turns, UNFINISHED_COLOR, wordColor, type Face, type Line, type Matrix, type Point, type Rod } from './faces'
 import insideCode from './inside.wgsl?raw'
 import type { RGB } from './renderer'
 
@@ -13,12 +13,21 @@ interface Colors {
 
 const TAN_HALF_FOV = 0.8
 const UNIFORM_FLOATS = 36
-const FACE_FLOATS = 24
+const FACE_FLOATS = 28
 const PIECE_FLOATS = 16
 // These two match inside.wgsl.
 const EDGE_RADIUS = 0.022
 const LOOP_RADIUS = 0.03
 const MAX_PIECES = 128
+// An unfinished domain has many small faces far away. Only edges between this many of the nearest
+// ones are round. The others are only drawn as strips on the faces.
+const ROUND_FACES = 40
+// The shortest edges to draw as strips, in the Klein model.
+const SHORTEST_EDGE = 1e-4
+// How close the camera can get to where the domain is unfinished.
+const WALL_GAP = 0.08
+// How far from the middle it can always go, if it isn't past where the domain would be cut next.
+const MIN_REACH = 4
 // Along each side of the map of the sphere at infinity. Matches SKY_SIZE in inside.wgsl.
 const SKY_SIZE = 96
 const SKIES: RGB[] = [[0.45, 0.68, 0.95], [0.98, 0.72, 0.42], [0.5, 0.82, 0.55], [0.8, 0.6, 0.92], [0.95, 0.6, 0.66], [0.85, 0.82, 0.45]]
@@ -43,6 +52,19 @@ const KEYS: Record<string, [number, number, number]> = {
   KeyD: [1, 0, 0], ArrowRight: [1, 0, 0],
   KeyA: [-1, 0, 0], ArrowLeft: [-1, 0, 0],
   KeyE: [0, 1, 0], KeyQ: [0, -1, 0],
+}
+
+// cosh of how close a rod with this radius gets to the middle.
+function closest({ p, d, low, high }: Rod, radius: number): number {
+  // At a distance t along it, it is p[3] cosh t + d[3] sinh t.
+  const t = Math.max(low, Math.min(high, Math.atanh(-d[3] / p[3])))
+  const cosh = p[3] * Math.cosh(t) + d[3] * Math.sinh(t)
+  return Math.cosh(Math.max(0, Math.acosh(Math.max(cosh, 1)) - radius))
+}
+
+// Whether there is enough of a domain to go inside.
+function canEnter(domain: DomainResult): boolean {
+  return domain.complete || domain.outline.byteLength > 0
 }
 
 // The face a point is furthest outside of, if any.
@@ -104,6 +126,12 @@ export class InsideView {
   #sky: GPUBuffer
 
   #faces: Face[] = []
+  // If the domain is unfinished, the parts of it past these planes are walled off, and so are those
+  // further than #reach from the middle towards an unfinished place on the sphere.
+  #walls: Point[] = []
+  #reach = 0
+  #openings: Float32Array = new Float32Array()
+  #unfinished = 0
   #base: CMat | undefined
   #vertex: Point = [0, 0, 0, 1]
   #loopCount = 0
@@ -170,6 +198,8 @@ export class InsideView {
     this.#pose = compose([...right, ...cross(back, right), ...back, 0, 0, 0, 1], InsideView.#shift([0.18, 0.24, 0.8]))
     this.#velocity = [0, 0, 0]
     this.#enter()
+    // The middle is never walled off.
+    if (!this.#avoidWalls()) this.#pose = [...right, ...cross(back, right), ...back, 0, 0, 0, 1]
   }
 
   // `gens` are the isometries, in the same order as their colors. If `drag` is the same as last
@@ -177,35 +207,68 @@ export class InsideView {
   setDomain(domain: DomainResult | undefined, gens: CMat[], drag: object | undefined, colors: Colors) {
     this.#bindings = undefined
     this.#dirty = true
-    if (!domain?.complete) return
+    if (!domain || !canEnter(domain)) return
     const b = domain.base
     const base = [0, 2, 4, 6].map(i => ({ re: b[i], im: b[i + 1] })) as CMat
     this.#faces = readFaces(domain)
+    const cuts = new Float32Array(domain.cuts)
+    this.#walls = Array.from({ length: cuts.length / 4 }, (_, i) => {
+      const cut = [...cuts.subarray(4 * i, 4 * i + 4)]
+      return times(cut, 1 / Math.sqrt(1 - cut[3] ** 2))
+    })
+    this.#openings = new Float32Array(domain.openings)
+    this.#unfinished = domain.unfinished
+    this.#reach = domain.complete ? 0 : Math.max(MIN_REACH, ...this.#walls.map(w => Math.asinh(w[3])))
     // The domain's middle can move when the group changes, but the camera stays where it was.
     if (this.#base && drag === this.#drag) this.#pose = compose(lorentz(mnormalize(mmul(minv(base), this.#base))), this.#pose)
     this.#base = base
     if (drag === this.#drag) this.#enter()
-    else this.reset()
+    if (drag !== this.#drag || !this.#avoidWalls()) this.reset()
     this.#drag = drag
 
-    const loops = this.#loops(gens, colors.generators)
-    const pieces = [...loops, ...this.#edges(colors.foreground)]
+    // The order doesn't matter for anything else.
+    const sorted = (pieces: number[][]) => pieces.sort((a, b) => a[14] - b[14]).flat()
+    const loops = sorted(this.#loops(gens, colors.generators))
+    const lines = domainLines(this.#faces, SHORTEST_EDGE)
+    const pieces = [...loops, ...sorted(this.#edges(lines, colors.foreground))]
     this.#loopCount = loops.length / PIECE_FLOATS
     this.#pieceCount = pieces.length / PIECE_FLOATS
-    const faces = this.#faces.flatMap(({ normal, element, pairing, word }) => {
+    const meeting = new Map(this.#faces.map(face => [face, new Set<Face>()]))
+    for (const { faces: [a, b] } of lines) {
+      if (a === b) continue
+      meeting.get(a)!.add(b)
+      meeting.get(b)!.add(a)
+    }
+    // The planes that meet each face.
+    const neighbors: number[] = []
+    // Adds to the list, and returns where they are in it.
+    const list = (normals: Point[]) => {
+      const start = neighbors.length / 4
+      for (const n of normals) neighbors.push(...negated(n))
+      return [start, start + normals.length, 0, 0]
+    }
+    const faces = this.#faces.map(face => {
+      const { normal, element, pairing, word } = face
       const rotation = turns(element) ? 1 - (element[0].re + element[3].re) ** 2 / 4 : 0
-      return [...negated(normal), ...wordColor(word), rotation, ...pairing]
+      return [...negated(normal), ...wordColor(word), rotation, ...pairing, ...list([...meeting.get(face)!].map(f => f.normal))]
     })
+    for (const wall of this.#walls) {
+      const others = [...this.#faces.map(f => f.normal), ...this.#walls.filter(w => w !== wall)]
+      faces.push([...negated(wall), ...UNFINISHED_COLOR, -1, ...Array(16).fill(0), ...list(others)])
+    }
+    faces.sort((a, b) => b[3] - a[3])
     for (const buffer of this.#buffers) buffer.destroy()
-    this.#buffers = [faces, pieces].map(data => {
+    this.#buffers = [faces.flat(), pieces, this.#openings, neighbors].map(data => {
       const buffer = this.#device.createBuffer({ size: 4 * Math.max(data.length, FACE_FLOATS), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       this.#device.queue.writeBuffer(buffer, 0, new Float32Array(data))
       return buffer
     })
     this.#device.queue.writeBuffer(this.#sky, 0, this.#skyMap(colors.background, landmarks(gens)))
+    const [faceBuffer, pieceBuffer, openingBuffer, neighborBuffer] = this.#buffers
+    const bound = { 0: this.#uniform, 1: faceBuffer, 2: pieceBuffer, 3: this.#sky, 6: openingBuffer, 7: neighborBuffer }
     this.#bindings = this.#device.createBindGroup({
       layout: this.#pipeline.getBindGroupLayout(0),
-      entries: [this.#uniform, ...this.#buffers, this.#sky].map((buffer, binding) => ({ binding, resource: { buffer } })),
+      entries: Object.entries(bound).map(([binding, buffer]) => ({ binding: +binding, resource: { buffer } })),
     })
   }
 
@@ -286,10 +349,12 @@ export class InsideView {
     const u = new Uint32Array(f.buffer)
     f.set([...column(this.#pose, 0), ...column(this.#pose, 1), ...times(column(this.#pose, 2), -1), ...column(this.#pose, 3)], 0)
     f.set([...colors.background, (2 * TAN_HALF_FOV) / height, ...colors.foreground], 16)
-    u[23] = this.#faces.length
+    u[23] = this.#faces.length + this.#walls.length
     f.set([width, height], 24)
     u[26] = this.#loopCount
     u[32] = this.#pieceCount
+    u[33] = this.#unfinished
+    f[34] = this.#reach && Math.cosh(this.#reach)
     u[27] = samples
     f.set(negated(this.#vertex), 28)
     this.#device.queue.writeBuffer(this.#uniform, 0, f)
@@ -338,8 +403,8 @@ export class InsideView {
   // The edges of the tree from its middle, one for each isometry. In the quotient they are loops.
   // Going through a face moves an edge to another copy of it, so this finds all of the copies that
   // are in the domain. That includes those with only their side in it, as they are thick.
-  #loops(gens: CMat[], colors: RGB[]): number[] {
-    const out: number[] = []
+  #loops(gens: CMat[], colors: RGB[]): number[][] {
+    const out: number[][] = []
     const base = this.#base!
     let start = apply(lorentz(minv(base)), [0, 0, 0, 1])
     let toDomain: Matrix[] = []
@@ -373,7 +438,7 @@ export class InsideView {
         }
       }
       for (const { p, d, low, high } of copies) {
-        out.push(...negated(p), ...negated(d), ...(colors[2 * index] ?? [0.5, 0.5, 0.5]), LOOP_RADIUS, Math.tanh(low), Math.tanh(high), 0, 0)
+        out.push([...negated(p), ...negated(d), ...(colors[2 * index] ?? [0.5, 0.5, 0.5]), LOOP_RADIUS, Math.tanh(low), Math.tanh(high), closest({ p, d, low, high }, LOOP_RADIUS), 0])
       }
     })
     return out
@@ -408,10 +473,13 @@ export class InsideView {
   }
 
   // The edges of the domain, and the axes of rotations through its faces.
-  #edges(foreground: RGB): number[] {
-    return domainLines(this.#faces).flatMap(({ p, d, low, high, axis }) => {
+  #edges(lines: Line[], foreground: RGB): number[][] {
+    const near = new Set(this.#reach ? this.#faces.slice(0, ROUND_FACES) : this.#faces)
+    return lines.filter(l => l.high - l.low >= 1e-3 && l.faces.every(f => near.has(f))).map(({ p, d, low, high, axis }) => {
       const color = axis ? AXIS_COLOR : foreground.map(x => 0.6 * x + 0.2)
-      return [...negated(p), ...negated(d), ...color, axis ? 1.3 * EDGE_RADIUS : EDGE_RADIUS, low - 0.01, high + 0.01, 0, 0]
+      const radius = axis ? 1.3 * EDGE_RADIUS : EDGE_RADIUS
+      const rod = { p, d, low: Math.atanh(Math.max(low - 0.01, -1)), high: Math.atanh(Math.min(high + 0.01, 1)) }
+      return [...negated(p), ...negated(d), ...color, radius, low - 0.01, high + 0.01, closest(rod, radius), 0]
     })
   }
 
@@ -619,8 +687,48 @@ export class InsideView {
   }
 
   #travel(v: number[]) {
+    const before = this.#pose
     this.#pose = compose(this.#pose, InsideView.#shift(v))
     this.#enter()
+    if (!this.#avoidWalls()) this.#pose = before
+  }
+
+  // Moves the camera straight out of anything walled off, so that it slides along the walls.
+  // Returns false if it is still in one.
+  #avoidWalls(): boolean {
+    if (!this.#reach) return true
+    for (let i = 0; i < 8; i++) {
+      const place = column(this.#pose, 3)
+      // Moves it by this distance, in the direction with this product with its unit tangents.
+      const push = (slope: (tangent: Point) => number, distance: number) => {
+        const v = [0, 1, 2].map(k => slope(column(this.#pose, k)))
+        this.#pose = compose(this.#pose, InsideView.#shift(times(v, distance / Math.hypot(...v))))
+        this.#enter()
+      }
+      const near = (wall: Point) => Math.asinh(product(wall, place)) + WALL_GAP
+      const wall = this.#walls.find(w => near(w) > 1e-6)
+      const far = Math.acosh(Math.max(place[3], 1)) + WALL_GAP - this.#reach
+      if (wall) push(v => product(wall, v), -near(wall))
+      else if (far > 1e-6 && this.#isUnfinished(place)) push(v => v[3], -far)
+      else return true
+    }
+    return false
+  }
+
+  // Whether a point is towards an unfinished opening from the middle. This matches inside.wgsl.
+  #isUnfinished(p: Point): boolean {
+    const v = times(p.slice(0, 3), 1 / Math.hypot(p[0], p[1], p[2]))
+    let [nearest, unfinished] = [4, false]
+    for (let i = 0; i < this.#openings.length; i += 12) {
+      const [x, y, z, off, a, b, c, extent] = this.#openings.subarray(i, i + 8)
+      const height = Math.max(-1, Math.min(1, x * v[0] + y * v[1] + z * v[2]))
+      if (height >= off) return false
+      const side = [v[0] - height * x, v[1] - height * y, v[2] - height * z]
+      if (side[0] * a + side[1] * b + side[2] * c < extent * Math.hypot(...side)) continue
+      const away = Math.acos(height) - Math.acos(off)
+      if (away < nearest) [nearest, unfinished] = [away, i < 12 * this.#unfinished]
+    }
+    return unfinished
   }
 
   // Turns by a drag in CSS pixels, so that what is seen follows the pointer.

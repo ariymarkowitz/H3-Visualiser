@@ -147,9 +147,9 @@
           {/if}
         </div>
       {/if}
-      {#if inside && status && !status.discrete}
+      {#if inside && status && !(status.discrete || status.outlined)}
         <div class="missing">
-          {status.proof ? 'This group isn’t discrete, so it has no quotient to go inside.' : 'The inside view needs a finished Dirichlet domain.'}
+          {status.proof ? 'This group isn’t discrete, so it has no quotient to go inside.' : 'The inside view needs a Dirichlet domain, and none was found.'}
         </div>
       {/if}
     </Renderer>
