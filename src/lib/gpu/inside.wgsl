@@ -38,12 +38,12 @@ struct Inside {
   signs: array<Sign, 4>,
 }
 
-// A sign standing on the wall in front of an unfinished part: a board on two posts.
+// A sign screwed to the wall in front of an unfinished part.
 struct Sign {
-  // Moves the place it stands on to the origin, with the sign facing along z.
+  // Moves the place it is at to the origin, with the sign facing along z.
   toSign: mat2x4f,
   // Half of its width, and cosh of how close it gets to the middle of the domain. The rest of its shape is
-  // in proportion to the width.
+  // in proportion to the width. Then tanh of the radius if the wall is a sphere, or 0 if it is flat.
   size: vec4f,
 }
 
@@ -156,11 +156,15 @@ const WALL_COLOR = vec3f(1.0, 0.05, 0.55);
 // The shape of a sign, and how wide its picture is. These match signs.ts.
 const SIGN_HEIGHT = 0.625;
 const SIGN_PIXELS = 1024.0;
-// Where the back and front of the board are, and the posts, for a sign with a half width of 1.
-const SIGN_BACK = 0.42;
-const SIGN_FRONT = 0.52;
-const POST_AT = 0.6;
-const POST_RADIUS = 0.055;
+// Its parts, for a half width of 1: a board with a panel set into it, and screws at the corners. The first
+// two are half sizes, with the radius of the corners, and the heights are above the wall.
+const SIGN_BOARD = vec3f(1.0, SIGN_HEIGHT, 0.14);
+const SIGN_PANEL = vec3f(0.83, 0.455, 0.06);
+const BOARD_TOP = 0.08;
+const PANEL_TOP = 0.045;
+const SCREW_AT = vec2f(0.913, 0.538);
+const SCREW_RADIUS = 0.046;
+const SCREW_TOP = 0.103;
 const METAL = vec3f(0.6, 0.62, 0.66);
 
 @vertex
@@ -294,22 +298,58 @@ struct SignHit {
   shadow: f32,
 }
 
+// The distance to a rectangle with round corners, given as in SIGN_BOARD.
+fn roundRectangle(p: vec2f, shape: vec3f) -> f32 {
+  let out = abs(p) - shape.xy + shape.z;
+  return length(max(out, vec2f(0.0))) + min(max(out.x, out.y), 0.0) - shape.z;
+}
+
+// The distance to a slab with this outline and slightly round edges, from inside the wall up to `top`.
+fn slab(outline: f32, z: f32, top: f32) -> f32 {
+  let out = vec2f(outline, z - top) + 0.01;
+  return length(max(out, vec2f(0.0))) + min(max(out.x, out.y), 0.0) - 0.01;
+}
+
+fn screwDistance(p: vec3f) -> f32 {
+  // The top of a ball, cut off at the board.
+  let q = vec3f(abs(p.xy) - SCREW_AT, p.z);
+  let rise = SCREW_TOP - BOARD_TOP;
+  let radius = (SCREW_RADIUS * SCREW_RADIUS + rise * rise) / (2.0 * rise);
+  return max(length(q - vec3f(0.0, 0.0, SCREW_TOP - radius)) - radius, length(q.xy) - SCREW_RADIUS);
+}
+
+// How far a point is from a sign, both for a half width of 1 and with the wall at z = 0.
+fn signDistance(p: vec3f) -> f32 {
+  let panel = roundRectangle(p.xy, SIGN_PANEL);
+  let board = slab(max(roundRectangle(p.xy, SIGN_BOARD), -panel), p.z, BOARD_TOP);
+  return min(min(board, slab(panel, p.z, PANEL_TOP)), screwDistance(p));
+}
+
+// How far the wall comes out in front of the plane that touches it at the sign, given how far to the side
+// squared. This is where the sphere is in the Klein model.
+fn wallRise(curve: f32, aside: f32) -> f32 {
+  let k = 1.0 + curve * curve;
+  return (curve - sqrt(max(curve * curve - k * aside, 0.0))) / k;
+}
+
 // The first sign that a ray meets between two distances along it. The ray is as in `look`, with its points
 // at infinity as pairs of complex numbers, and `reached` is cosh of the furthest it gets from the middle.
 // `spread` is its width after a distance s, over sinh(s + ahead).
 //
-// Points are divided by t, as in the Klein model, where the board is a box with straight sides.
+// Points are divided by t, as in the Klein model, so that rays are straight. The sign is small enough for
+// distances there to be about right.
 fn meetSigns(e0: vec4f, f0: vec4f, begin: f32, stop: f32, spread: f32, ahead: f32, reached: f32) -> SignHit {
   var found = SignHit(stop, vec3f(0.0), false, 1.0);
   for (var i = 0u; i < inside.signCount; i++) {
     if (reached < inside.signs[i].size.y) { continue; }
     let size = inside.signs[i].size.x;
+    let curve = inside.signs[i].size.z;
     let e = act(inside.signs[i].toSign, e0);
     let f = act(inside.signs[i].toSign, f0);
     let a = 0.5 * dot(e, e);
     let b = 0.5 * dot(f, f);
-    // cosh² of how close it gets to where the sign stands.
-    if (a * b > 1.0 + 4.0 * size * size) { continue; }
+    // cosh² of how close it gets to where the sign is.
+    if (a * b > 1.0 + 2.0 * size * size) { continue; }
     // Measured from where it is closest, it is at P + u D, where u is tanh of the distance.
     let middle = 0.5 * log(b / a);
     let E = atInfinity(e) * sqrt(b / a);
@@ -317,77 +357,83 @@ fn meetSigns(e0: vec4f, f0: vec4f, begin: f32, stop: f32, spread: f32, ahead: f3
     let P = 0.5 * (E + F);
     let D = 0.5 * (E - F);
     let first = tanh(begin - middle);
-    var last = tanh(found.at - middle);
-    var at = 2.0;
-    var color = vec3f(0.0);
+    let last = tanh(found.at - middle);
 
-    // How far it is outside each side of the board, at P and for each unit of u.
-    let high = size * vec3f(1.0, SIGN_HEIGHT, SIGN_FRONT);
-    let low = size * vec3f(-1.0, -SIGN_HEIGHT, SIGN_BACK);
+    // The part of it in a box around the sign. This is how far it is outside each side, at P and for each
+    // unit of u.
+    let rise = wallRise(curve, size * size * dot(SIGN_BOARD.xy, SIGN_BOARD.xy));
+    let high = vec3f(size * SIGN_BOARD.xy, size * SCREW_TOP + rise) + 0.01 * size;
+    let low = vec3f(-size * SIGN_BOARD.xy, 0.0) - 0.01 * size;
     let high0 = P.xyz - high * P.w;
     let high1 = D.xyz - high * D.w;
     let low0 = low * P.w - P.xyz;
     let low1 = low * D.w - D.xyz;
     let highAt = -high0 / high1;
     let lowAt = -low0 / low1;
-    let highIn = select(vec3f(-2.0), highAt, high1 < vec3f(0.0));
-    let lowIn = select(vec3f(-2.0), lowAt, low1 < vec3f(0.0));
-    let ins = max(highIn, lowIn);
+    let ins = max(select(vec3f(-2.0), highAt, high1 < vec3f(0.0)), select(vec3f(-2.0), lowAt, low1 < vec3f(0.0)));
     let outs = min(select(vec3f(2.0), highAt, high1 > vec3f(0.0)), select(vec3f(2.0), lowAt, low1 > vec3f(0.0)));
-    let enter = max(ins.x, max(ins.y, ins.z));
-    if (enter > first && enter < last && enter < min(outs.x, min(outs.y, outs.z))) {
-      at = enter;
-      let V = (D + at * P) * inverseSqrt(1.0 - at * at);
-      let X = P + at * D;
-      let p = X.xyz / X.w;
-      if (enter == ins.z) {
-        let facing = clamp(abs(V.z - p.z * V.w), 0.0, 1.0);
-        color = METAL;
-        if (highIn.z > lowIn.z) {
-          let width = spread * sinh(atanh(at) + middle + ahead) / max(facing, 0.3);
-          let level = log2(max(0.5 * SIGN_PIXELS * width / size, 1.0));
-          let uv = vec2f(0.5, 0.5) + vec2f(0.5, -0.5 / SIGN_HEIGHT) * p.xy / size;
+    let enter = max(first, max(ins.x, max(ins.y, ins.z)));
+    let leave = min(last, min(outs.x, min(outs.y, outs.z)));
+
+    if (enter < leave) {
+      // Go along it by how far the sign is, with the sign flattened out if the wall is curved.
+      let X0 = P + enter * D;
+      let X1 = P + leave * D;
+      let start = X0.xyz / (X0.w * size);
+      let along = X1.xyz / (X1.w * size) - start;
+      let long = length(along);
+      var gone = 0.0;
+      var q = start;
+      var near = 1.0;
+      for (var k = 0; k < 48 && gone < long; k++) {
+        q = start + gone / long * along;
+        q.z -= wallRise(curve, size * size * dot(q.xy, q.xy)) / size;
+        near = signDistance(q);
+        if (near < 0.0008) { break; }
+        gone += 0.85 * near;
+      }
+      if (gone < long && near < 0.004) {
+        let part = gone / long;
+        let u = enter + (leave - enter) * part * X0.w / (X1.w + part * (X0.w - X1.w));
+        let away = atanh(u) + middle;
+        // How wide a pixel is there.
+        let width = spread * sinh(away + ahead) / size;
+        // The gradient, over at least a pixel, so that details too small to see don't flicker.
+        let h = clamp(0.5 * width, 0.002, 0.03);
+        let k = vec2f(h, -h);
+        let n = normalize(k.xyy * signDistance(q + k.xyy) + k.yyx * signDistance(q + k.yyx)
+          + k.yxy * signDistance(q + k.yxy) + k.xxx * signDistance(q + k.xxx));
+        let view = -along / long;
+        var color = vec3f(0.0);
+        var shine = 0.12;
+        let screw = abs(q.xy) - SCREW_AT;
+        if (length(screw) < SCREW_RADIUS && q.z > BOARD_TOP) {
+          // A cross to turn it with.
+          let slot = max(min(abs(screw.x), abs(screw.y)) - 0.007, max(abs(screw.x), abs(screw.y)) - 0.028);
+          color = METAL * mix(0.25, 1.0, smoothstep(-0.5 * width, 0.5 * width + 0.001, slot));
+          shine = 0.5;
+        } else {
+          let level = log2(max(0.5 * SIGN_PIXELS * width / max(dot(n, view), 0.3), 1.0));
+          let uv = vec2f(0.5, 0.5) + vec2f(0.5, -0.5 / SIGN_HEIGHT) * q.xy;
           color = textureSampleLevel(signPicture, signSampler, uv, level).rgb;
         }
-        color *= 0.5 + 0.5 * facing;
-      } else {
-        // The sides are lit from above.
-        let up = select(select(-1.0, 1.0, highIn.y > lowIn.y), 0.0, enter == ins.x);
-        color = METAL * (0.62 + 0.28 * up);
+        // Lit from above on the left. It is darker where something close by is in the way.
+        let light = normalize(vec3f(-0.35, 0.6, 0.75));
+        let open = clamp(signDistance(q + 0.06 * n) / 0.06, 0.0, 1.0);
+        let lit = clamp(signDistance(q + 0.02 * n + 0.07 * light) / 0.05, 0.0, 1.0);
+        color *= (0.42 + 0.78 * max(dot(n, light), 0.0) * (0.4 + 0.6 * lit)) * (0.6 + 0.4 * open);
+        color += shine * pow(max(dot(n, normalize(light + view)), 0.0), 40.0);
+        found = SignHit(away, color, true, 1.0);
+        continue;
       }
-      last = at;
     }
-
-    for (var side = -1.0; side < 2.0; side += 2.0) {
-      let p = vec2f(P.x - side * POST_AT * size * P.w, P.y);
-      let d = vec2f(D.x - side * POST_AT * size * D.w, D.y);
-      let r = POST_RADIUS * size;
-      let A = dot(d, d) - r * r * D.w * D.w;
-      let B = dot(p, d) - r * r * P.w * D.w;
-      let C = dot(p, p) - r * r * P.w * P.w;
-      let square = B * B - A * C;
-      if (A <= 0.0 || square <= 0.0) { continue; }
-      let post = (-B - sqrt(square)) / A;
-      let z = (P.z + post * D.z) / (P.w + post * D.w);
-      if (post <= first || post >= last || z > SIGN_BACK * size || z < -0.5 * size) { continue; }
-      let V = (D + post * P) * inverseSqrt(1.0 - post * post);
-      let facing = clamp(-dot(p + post * d, V.xy) / r, 0.0, 1.0);
-      at = post;
-      last = post;
-      // It is darker close to the board and to the wall.
-      let shade = 0.7 + 0.3 * smoothstep(0.0, 0.12, min(z / size, SIGN_BACK - z / size));
-      color = METAL * (0.3 + 0.7 * facing) * shade + 0.35 * pow(facing, 16.0);
-    }
-
-    if (at < 1.5) {
-      found = SignHit(atanh(at) + middle, color, true, 1.0);
-    } else if (!found.hit) {
+    if (!found.hit) {
+      // Its shadow on the wall.
       let X = P + last * D;
-      let p = X.xyz / (X.w * size);
-      if (abs(p.z) < 0.4) {
-        let out = abs(p.xy - vec2f(0.1, -0.14)) - vec2f(1.0, SIGN_HEIGHT);
-        let away = length(max(out, vec2f(0.0))) + min(max(out.x, out.y), 0.0);
-        found.shadow *= 1.0 - 0.45 * (1.0 - smoothstep(-0.2, 0.25, away));
+      let p = X.xyz / X.w;
+      if (abs(p.z - wallRise(curve, dot(p.xy, p.xy))) < 0.1 * size) {
+        let away = roundRectangle(p.xy / size - vec2f(0.025, -0.045), SIGN_BOARD);
+        found.shadow *= 1.0 - 0.5 * (1.0 - smoothstep(-0.03, 0.07, away));
       }
     }
   }

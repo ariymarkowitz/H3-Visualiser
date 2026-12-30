@@ -441,7 +441,7 @@ export class InsideView {
     f[17] = this.#reach && Math.cosh(this.#reach)
     u[18] = this.#arcLists
     u[19] = this.#signs.length
-    this.#signs.forEach(({ place, toSign, size }, i) => f.set([...toSign, size, Math.cosh(Math.max(Math.acosh(place[3]) - 2 * size, 0))], 20 + 12 * i))
+    this.#signs.forEach(({ place, toSign, size, curve }, i) => f.set([...toSign, size, Math.cosh(Math.max(Math.acosh(place[3]) - 2 * size, 0)), curve], 20 + 12 * i))
     const pose = fromLorentz(this.#pose)
     const camera = frames.setCamera(pose)
     const [frameBuffer, , , , exits, steps, nearby] = this.#buffers

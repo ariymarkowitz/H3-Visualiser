@@ -2,14 +2,16 @@ import { minv } from '../math/math'
 import { plus, product, times, type Point } from './faces'
 import { flat, fromLorentz, isUnfinished } from './frames'
 
-// Signs standing on the wall in front of where the domain is unfinished.
+// Signs screwed to the wall in front of where the domain is unfinished.
 export interface Sign {
-  // The point of the wall it stands on.
+  // The point of the wall that its middle is at.
   place: Point
   // The complex matrix that moves that to the origin, with the sign facing along z, and y up.
   toSign: number[]
   // Half of its width.
   size: number
+  // tanh of the radius of the wall there if it is a sphere, or 0 if it is flat.
+  curve: number
 }
 
 // Matches inside.wgsl.
@@ -30,6 +32,8 @@ const MOST_MOVES = 60
 const FILL = 0.28
 const MOST_SIZE = 0.35
 const LEAST_ROOM = 0.3
+// The cosine of the angle between two parts of the wall that look like one.
+const SAME_WALL = 0.9998
 
 const cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 const unit = (v: number[]) => times(v, 1 / Math.hypot(...v))
@@ -53,7 +57,8 @@ export function findSigns(faces: Point[], walls: Point[], openings: Float32Array
     }
     return [wall, away]
   }
-  // How far the wall is from any face that way, or minus how far it is behind one.
+  // How far the wall is from any face that way, or from where another part of the wall is in front of it.
+  // If it is behind a face, this is minus how far.
   const room = (v: number[]): number => {
     const [wall, away] = wallTowards(v)
     const cosh = 1 / Math.sqrt(1 - away * away)
@@ -61,7 +66,18 @@ export function findSigns(faces: Point[], walls: Point[], openings: Float32Array
     for (const n of faces) outside = Math.max(outside, cosh * (away * (n[0] * v[0] + n[1] * v[1] + n[2] * v[2]) - n[3]))
     // This is slow, so it is only checked for places that are in front of the faces.
     if (outside < 0 && !wall && !isUnfinished(openings, unfinished, v)) return -Infinity
-    return Math.asinh(-outside)
+    if (outside >= 0) return Math.asinh(-outside)
+    for (const w of walls) {
+      // One that is nearly the same doesn't show.
+      if (w === wall || (wall && product(w, wall) > SAME_WALL)) continue
+      outside = Math.max(outside, cosh * (away * (w[0] * v[0] + w[1] * v[1] + w[2] * v[2]) - w[3]))
+    }
+    const space = Math.asinh(-outside)
+    if (!wall) return space
+    // From the nearest point of this wall to the middle, to where it is `reach` from there, and to here.
+    const nearest = Math.sqrt(1 + wall[3] ** 2)
+    const [edge, here] = [Math.cosh(reach), cosh].map(c => Math.acosh(Math.max(c / nearest, 1)))
+    return Math.min(space, edge - here)
   }
   const spiral = Array.from({ length: SAMPLES }, (_, i) => {
     const z = 1 - (2 * i + 1) / SAMPLES
@@ -94,7 +110,7 @@ export function findSigns(faces: Point[], walls: Point[], openings: Float32Array
     }
     const y = flatten(up, [back])
     const x = flatten(right, [back, y])
-    signs.push({ place, toSign: flat(minv(fromLorentz([...x, ...y, ...back, ...place]))), size: Math.min(FILL * space, MOST_SIZE) })
+    signs.push({ place, toSign: flat(minv(fromLorentz([...x, ...y, ...back, ...place]))), size: Math.min(FILL * space, MOST_SIZE), curve: wall ? 0 : away })
     spaces.push(space)
   }
   const tried: number[][] = []
@@ -124,36 +140,40 @@ export function findSigns(faces: Point[], walls: Point[], openings: Float32Array
 export function signTexture(device: GPUDevice): GPUTexture {
   const canvas = new OffscreenCanvas(WIDTH_PX, HEIGHT_PX)
   const c = canvas.getContext('2d')!
-  const [w, h, border, stripes] = [WIDTH_PX, HEIGHT_PX, 18, 104]
+  const [w, h] = [WIDTH_PX, HEIGHT_PX]
   const [black, yellow] = ['#1c1a17', '#ffc21a']
-  c.fillStyle = black
-  c.fillRect(0, 0, w, h)
-  c.beginPath()
-  c.roundRect(border, border, w - 2 * border, h - 2 * border, 32)
-  c.clip()
+  // Around the middle, given half of the width and height, and the radius of the corners.
+  const rectangle = (color: string, x: number, y: number, radius: number) => {
+    c.fillStyle = color
+    c.beginPath()
+    c.roundRect(((1 - x) * w) / 2, (h - y * w) / 2, x * w, y * w, (radius * w) / 2)
+    c.fill()
+  }
+  // Stripes all over the board, then the panel, with a black edge.
   c.fillStyle = yellow
   c.fillRect(0, 0, w, h)
   c.fillStyle = black
-  for (const top of [0, h - stripes - border]) {
-    const height = stripes + border
-    for (let x = -height; x < w; x += 128) {
-      c.beginPath()
-      c.moveTo(x, top + height)
-      c.lineTo(x + 64, top + height)
-      c.lineTo(x + 64 + height, top)
-      c.lineTo(x + height, top)
-      c.fill()
-    }
+  for (let x = -h; x < w; x += 136) {
+    c.beginPath()
+    c.moveTo(x, h)
+    c.lineTo(x + 68, h)
+    c.lineTo(x + 68 + h, 0)
+    c.lineTo(x + h, 0)
+    c.fill()
   }
+  // These match the shape in inside.wgsl. The edge covers the sides of the hole that the panel is in.
+  rectangle(black, 0.838, 0.463, 0.068)
+  rectangle(yellow, 0.812, 0.437, 0.042)
+  c.fillStyle = black
   c.textAlign = 'center'
   c.textBaseline = 'middle'
   const write = (text: string, y: number) => {
     c.font = '900 100px "Arial Black", "Helvetica Neue", Arial, sans-serif'
-    const size = Math.min(168, (100 * 0.86 * w) / c.measureText(text).width)
+    const size = Math.min(165, (100 * 0.71 * w) / c.measureText(text).width)
     c.font = c.font.replace('100px', `${size}px`)
     c.fillText(text, w / 2, y)
   }
-  write('UNDER', 0.385 * h)
+  write('UNDER', 0.375 * h)
   write('CONSTRUCTION', 0.635 * h)
 
   const texture = device.createTexture({
