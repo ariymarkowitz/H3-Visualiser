@@ -1261,3 +1261,39 @@ fn walls_match_the_guess() {
     println!("near the edge, {infinite} look infinite and {finite} look finite without a domain");
     assert!(infinite > 0 && finite > 0);
 }
+
+/// The places that would be cut next can't be close to the base point, as nothing in a discrete group moves it that
+/// little. With rounding error, the identity could seem to.
+#[test]
+fn cuts_are_not_rounding_error() {
+    let maskit = |x: f64, y: f64| [m([(y, -x), (0., -1.), (0., -1.), r(0.)]), m([r(1.), r(2.), r(0.), r(1.)])];
+    let nearest = |g: &[M; 2]| {
+        let d = Domain::build(g);
+        let nearest = d.cuts.iter().map(|c| c[3]).fold(1.0, f32::min);
+        (nearest, d.cuts.len(), d.guess)
+    };
+    let (offset, count, guess) = nearest(&maskit(1.38, 1.641885));
+    println!("cuts of 1.641885-1.38i: {count}, nearest {offset}");
+    assert!(guess == Some(Guess::SinglyDegenerate) && count > 0 && offset > 0.3);
+    let paths: Vec<_> = (0..16).map(|k| 0.03 + 0.0613 * k as f64).collect();
+    let results: Vec<Vec<f32>> = std::thread::scope(|s| {
+        let threads: Vec<_> = paths.iter().map(|&x| s.spawn(move || {
+            let complete = |t: f64| Domain::build(&maskit(x, t)).complete;
+            let k = (1..=60).find(|&k| !complete(3. - k as f64 / 30.)).unwrap();
+            let (mut inside, mut outside) = (3. - (k - 1) as f64 / 30., 3. - k as f64 / 30.);
+            let mut out = vec![];
+            while inside - outside > 1e-11 {
+                let middle = (inside + outside) / 2.;
+                let d = Domain::build(&maskit(x, middle));
+                out.extend(d.cuts.iter().map(|c| c[3]).reduce(f32::min));
+                if d.complete { inside = middle } else { outside = middle }
+            }
+            out
+        })).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let all: Vec<f32> = results.concat();
+    let least = all.iter().copied().fold(1.0, f32::min);
+    println!("nearest cut of {} groups near the edge: {least}", all.len());
+    assert!(all.len() > 10 && least > 0.1);
+}

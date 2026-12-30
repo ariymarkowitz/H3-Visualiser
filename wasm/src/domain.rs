@@ -339,6 +339,11 @@ impl Polyhedron {
         let plane = |n: V3, off: f64| [n[0] as f32, n[1] as f32, n[2] as f32, off as f32];
         let faces: Vec<_> = active.iter().map(|e| bisector(&e.m)).map(|(n, off, _)| plane(n, off)).collect();
         for (i, j) in self.mismatches(active) {
+            // With more rounding error, only the word shows that it is the identity or a face.
+            let word = active[i].word.concat(&active[j].word);
+            if word.len() == 0 || active.iter().any(|e| e.word.same(&word)) {
+                continue;
+            }
             let (n, off, cosh) = bisector(&active[i].m.mul(&active[j].m));
             if cosh >= MIN_COSH && self.is_cut_by(n, off) {
                 let plane = plane(n, off);

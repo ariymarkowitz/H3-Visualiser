@@ -45,6 +45,11 @@ impl Word {
         self.0.length
     }
 
+    /// Whether they have the same letters, as far as they are known.
+    pub fn same(&self, other: &Word) -> bool {
+        self.len() == other.len() && self.0.start == other.0.start && self.0.inverse_start == other.0.inverse_start
+    }
+
     /// The letters known at the start.
     pub fn start(&self) -> &[u8] {
         &self.0.start
