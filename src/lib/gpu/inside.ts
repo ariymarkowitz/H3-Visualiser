@@ -111,6 +111,8 @@ export class InsideView {
   // The columns are unit tangents to the right, up and back, and the camera's place.
   #pose: Matrix = InsideView.#shift([0, 0, 0])
   #drag: object | undefined
+  // Where to go once there is a domain.
+  #wanted: Matrix | undefined
 
   #pointers = new Map<number, { x: number; y: number }>()
   #keys = new Set<string>()
@@ -193,6 +195,36 @@ export class InsideView {
     this.#enter()
   }
 
+  // The same in 7 numbers: the direction and distance from the middle of the domain, and then a unit quaternion
+  // for how it is turned after going straight there.
+  get view(): number[] {
+    const [x, y, z, t] = column(this.#pose, 3)
+    const size = Math.hypot(x, y, z)
+    const place = [x, y, z].map(v => (size > 0 ? (v * Math.acosh(Math.max(t, 1))) / size : 0))
+    const m = compose(InsideView.#shift(times(place, -1)), this.#pose)
+    // The largest entry is found first, so that nothing small is divided by.
+    const [a, e, i] = [m[0], m[5], m[10]]
+    const squares = [1 + a + e + i, 1 + a - e - i, 1 - a + e - i, 1 - a - e + i]
+    const k = squares.indexOf(Math.max(...squares))
+    const [yz, zx, xy] = [m[6] - m[9], m[8] - m[2], m[1] - m[4]]
+    const [YZ, ZX, XY] = [m[6] + m[9], m[8] + m[2], m[1] + m[4]]
+    const turn = [[squares[0], yz, zx, xy], [yz, squares[1], XY, ZX], [zx, XY, squares[2], YZ], [xy, ZX, YZ, squares[3]]][k]
+    return [...place, ...times(turn, 1 / Math.hypot(...turn))]
+  }
+
+  // It goes there when there is next a domain.
+  set view(view: number[]) {
+    const size = Math.hypot(...view.slice(3))
+    const [w, x, y, z] = times(view.slice(3), 1 / size)
+    const turn = [
+      1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y), 0,
+      2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x), 0,
+      2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y), 0,
+      0, 0, 0, 1,
+    ]
+    this.#wanted = compose(InsideView.#shift(view.slice(0, 3)), turn)
+  }
+
   // The part of the full resolution it draws at while moving, and the time that takes (ms).
   get speed() {
     return { scale: this.#scale, time: this.#time }
@@ -243,6 +275,11 @@ export class InsideView {
     if (drag === this.#drag) this.#enter()
     if (drag !== this.#drag || !this.#avoidWalls()) this.reset()
     this.#drag = drag
+    if (this.#wanted) {
+      this.pose = this.#wanted
+      this.#wanted = undefined
+      if (!this.#avoidWalls()) this.reset()
+    }
 
     // Each piece has the number of its isometry in place of its color, or -1 if it is the axis of a rotation.
     const pieces = new Float32Array(inside.pieces.slice(0))

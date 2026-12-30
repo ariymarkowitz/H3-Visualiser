@@ -17,6 +17,10 @@
     animateIso?: CMat
     // Whether to show the quotient from inside, instead of the ball.
     inside?: boolean
+    // Where to start inside the quotient, as given by getInsideView.
+    insideView?: number[]
+    // Called when the camera moves there.
+    onmoved?: () => void
     onstatus?: (status: Status) => void
     // Called as the tree is dragged, with what gens should be.
     ongens?: (gens: CMat[]) => void
@@ -42,13 +46,14 @@
   import { type CMat } from './math/math'
   import { getTheme } from '../style/themes/themes.svelte'
 
-  let { depth, gens, rawColors, letterColors, shown, limitSetColor, limitSetVisibility, domainStyle, animateIso, inside = false, onstatus, ongens, ondragged, children }: RendererProps = $props()
+  let { depth, gens, rawColors, letterColors, shown, limitSetColor, limitSetVisibility, domainStyle, animateIso, inside = false, insideView, onmoved, onstatus, ongens, ondragged, children }: RendererProps = $props()
 
   let canvas: HTMLCanvasElement
   let renderer: Renderer | undefined = $state.raw()
   let error: string | undefined = $state()
 
   export const getPlace = () => renderer?.place
+  export const getInsideView = () => renderer?.insideView
   export const setPlace = (place: Place) => {
     if (renderer) renderer.place = place
   }
@@ -76,6 +81,7 @@
     let id: number
     let t = 0
     let lastTime: number | undefined
+    let lastPlace: number[] | undefined
 
     function frame(time: number) {
       id = requestAnimationFrame(frame)
@@ -89,6 +95,9 @@
         renderer.animate(undefined)
       }
       renderer.frame(time)
+      const place = renderer.place.inside
+      if (inside && place !== lastPlace) onmoved?.()
+      lastPlace = place
     }
 
     const resizeObserver = new ResizeObserver(([entry]) => {
@@ -106,6 +115,7 @@
       r.onstatus = status => onstatus?.(status)
       r.handles.onchange = gens => ongens?.(gens)
       r.handles.ondone = before => ondragged?.(before)
+      if (insideView) r.insideView = insideView
       renderer = r
       resizeObserver.observe(canvas)
       id = requestAnimationFrame(frame)

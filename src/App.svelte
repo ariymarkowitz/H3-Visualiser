@@ -26,10 +26,10 @@
   let shown = $derived(activeIdx.map(i => showIso[i]))
   let rawColors = $derived(activeIdx.map(i => getTheme().canvas.isometryColors[i]))
   let letterColors = $derived(activeIdx.map(i => getTheme().canvas.limitSetColors[i]))
-  let limitSetColor: LimitSetColor = $state('generator')
-  let limitSetVisibility: LimitSetVisibility = $state('full')
-  let domainStyle: DomainStyle = $state('none')
-  let inside = $state(false)
+  let limitSetColor: LimitSetColor = $state(initial.limitSetColor)
+  let limitSetVisibility: LimitSetVisibility = $state(initial.limitSetVisibility)
+  let domainStyle: DomainStyle = $state(initial.domainStyle)
+  let inside = $state(initial.inside)
   let status: Status | undefined = $state()
 
   const guesses = {
@@ -90,12 +90,15 @@
     matrices[isoFocus.id][isoFocus.elt] = c
   }
 
-  let urlReference = $derived(serializeState({ depth, matrices, showIso }))
   let copiedUrlReference: string | undefined = $state()
-  let urlReferenceCopied = $derived(copiedUrlReference === urlReference)
+  let urlReferenceCopied = $derived(copiedUrlReference !== undefined && copiedUrlReference === getUrlReference())
+
+  function getUrlReference() {
+    return serializeState({ depth, matrices, showIso, limitSetColor, limitSetVisibility, domainStyle, inside, insideView: picture?.getInsideView() })
+  }
 
   function copyUrlReference() {
-    const url = urlReference
+    const url = getUrlReference()
     navigator.clipboard.writeText(url).then(() => copiedUrlReference = url)
   }
 
@@ -139,17 +142,17 @@
     if (result) matrices[id][elt] = result
   }
 
-  let picture: Renderer
+  let picture: Renderer | undefined = $state()
   if (import.meta.env.DEV) {
     $effect(() => {
       const read = () => ({
         settings: { matrices, showIso, depth, limitSetColor, limitSetVisibility, domainStyle, inside, theme: themeInput, animateIdx, status },
-        place: picture.getPlace(),
+        place: picture!.getPlace(),
       })
       const load = (settings: View['settings']) => {
         ({ matrices, showIso, depth, limitSetColor, limitSetVisibility, domainStyle, inside, theme: themeInput, animateIdx } = settings as ReturnType<typeof read>['settings'])
       }
-      return untrack(() => shareView(read, load, place => picture.setPlace(place)))
+      return untrack(() => shareView(read, load, place => picture!.setPlace(place)))
     })
   }
 </script>
@@ -159,6 +162,8 @@
     <Renderer
       bind:this={picture}
       {gens} {rawColors} {letterColors} {shown} {depth} {limitSetColor} {limitSetVisibility} {domainStyle} {animateIso} {inside}
+      insideView={initial.insideView}
+      onmoved={() => copiedUrlReference = undefined}
       onstatus={s => status = s}
       ongens={setGens}
       ondragged={actions.record}

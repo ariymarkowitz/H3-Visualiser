@@ -48,6 +48,8 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
   The group stays discrete during the first two, which is checked at several places on the way. They need a group with a (finished) Dirichlet domain.
 
+- 'Copy URL reference' copies a link to the group as it is shown: with the settings of the outside view, or the place and direction of the camera in the inside view.
+
 - The text in the corner of the picture says whether a Dirichlet domain was found for the group. If one was, the group is discrete (up to rounding error), the limit set is accurate, and the type of the group is given:
     - 'Finite'.
     - 'Elementary': infinite, but preserving a point or a pair of points of the sphere.

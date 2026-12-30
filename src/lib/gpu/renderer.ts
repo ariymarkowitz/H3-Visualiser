@@ -474,6 +474,15 @@ export class Renderer {
     return { ball: { forward, up, height }, inside: this.#inside.pose, insideSpeed: this.#inside.speed }
   }
 
+  // The camera inside the quotient, in a few numbers. When this is set, it goes there once there is a quotient.
+  get insideView(): number[] {
+    return this.#inside.view
+  }
+
+  set insideView(view: number[]) {
+    this.#inside.view = view
+  }
+
   set place({ ball, inside }: Place) {
     Object.assign(this.camera, ball)
     this.#inside.pose = inside
