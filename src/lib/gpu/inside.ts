@@ -1,13 +1,12 @@
+import { Camera } from '../core/camera'
 import type { DomainResult } from '../core/core'
+import type { Core } from '../core/wasm'
 import { lorentz } from '../math/h3-math'
-import { cconj, cmul, cnorm, cnormsq, csqrt, csub, det, minv, mmul, mnormalize, type CMat } from '../math/math'
-import { apply, AXIS_COLOR, column, compose, domainLines, negated, plus, product, readFaces, times, turns, wordColor, type Face, type Line, type Matrix, type Point, type Rod } from './faces'
-import { findCusps, type Cusp } from './cusps'
-import { flat, Frames, fromLorentz, isUnfinished, nearestArcs, seenFrom, toPair, type Piece } from './frames'
-import { findSigns, MOST_SIGNS, signTexture, type Sign } from './signs'
+import { minv, mmul, mnormalize, type CMat } from '../math/math'
+import { AXIS_COLOR, column, compose, negated, plus, product, readFaces, times, type Face, type Matrix, type Point } from './faces'
+import { MOST_SIGNS, signTexture } from './signs'
 import insideCode from './inside.wgsl?raw'
 import type { RGB } from './renderer'
-import { RULER_SIZE, skyRuler } from './ruler'
 
 interface Picture {
   texture: GPUTexture
@@ -23,21 +22,15 @@ interface Colors {
 const TAN_HALF_FOV = 0.8
 const UNIFORM_FLOATS = 20 + 12 * MOST_SIGNS
 const FRAME_FLOATS = 32
-const LOOP_RADIUS = 0.03
-// This matches inside.wgsl.
-const AXIS_RADIUS = 0.0286
+const PIECE_FLOATS = 16
 // Domains with more faces than this are drawn with fewer details far away, to be fast enough. So are
 // unfinished ones.
 const MANY_FACES = 30
-const MAX_PIECES = 128
-// The shortest edges to draw as strips, in the Klein model.
-const SHORTEST_EDGE = 1e-4
 // How close the camera can get to where the domain is unfinished.
 const WALL_GAP = 0.08
-// How far from the middle it can always go, if it isn't past where the domain would be cut next.
-const MIN_REACH = 4
-// Along each side of the map of the sphere at infinity. Matches SKY_SIZE in inside.wgsl.
-const SKY_SIZE = 96
+// The entries in the maps of the sphere at infinity. Matches inside.wgsl.
+const SKY_TEXELS = 96 ** 2
+const RULER_TEXELS = 65 ** 2
 const SKIES: RGB[] = [[0.45, 0.68, 0.95], [0.98, 0.72, 0.42], [0.5, 0.82, 0.55], [0.8, 0.6, 0.92], [0.95, 0.6, 0.66], [0.85, 0.82, 0.45]]
 
 // How fast to fly, per second, and how quickly that is reached (ms).
@@ -66,37 +59,6 @@ const KEYS: Record<string, [number, number, number]> = {
   KeyE: [0, 1, 0], KeyQ: [0, -1, 0],
 }
 
-interface ColoredPiece extends Piece {
-  color: RGB
-}
-
-// The axes of the rotations that glue the faces.
-function axes(lines: Line[]): ColoredPiece[] {
-  return lines.filter(l => l.axis && l.high - l.low >= 1e-3)
-    .map(({ p, d, low, high }) => ({ p, d, low: low - 0.01, high: high + 0.01, radius: AXIS_RADIUS, color: AXIS_COLOR }))
-}
-
-// Matches Piece in inside.wgsl, with the space at its end.
-function pieceData({ p, d, low, high, radius, color }: ColoredPiece): number[] {
-  return [...toPair(plus(p, d, 1)), ...toPair(plus(p, d, -1)), ...color, radius, low, high, 0, 0]
-}
-
-// What the frame of a face needs to know about a cusp the face leads into, starting with the length.
-// Matches skipWalls in inside.wgsl. The points are given so that a dot product is minus the product.
-function cuspData(frame: CMat, { turn, point, width, color, copies, unfinished }: Cusp): number[] {
-  const seen = (p: Point) => times(negated(seenFrom(frame, p)), -1)
-  return [
-    6 + 2 * copies.length, unfinished.sides, unfinished.from, 0,
-    ...flat(mmul(minv(frame), mmul(turn, frame))), ...seen(point), ...color, width, ...negated(seenFrom(frame, unfinished.plane)),
-    ...copies.flatMap(({ middle, past, reach }) => [...seen(middle), past, reach ** 2, -0.5 * product(middle, point), 0]),
-  ]
-}
-
-// Whether there is enough of a domain to go inside.
-function canEnter(domain: DomainResult): boolean {
-  return domain.complete || domain.outline.byteLength > 0
-}
-
 // The face a point is furthest outside of, if any.
 function furthest(faces: Face[], p: Point): Face | undefined {
   let [worst, most]: [Face | undefined, number] = [undefined, 1e-9]
@@ -105,37 +67,6 @@ function furthest(faces: Face[], p: Point): Face | undefined {
     if (out > most) [worst, most] = [face, out]
   }
   return worst
-}
-
-// Points at infinity that depend only on the isometries, and move with them, to tell the surfaces
-// apart by. Each has the color to give the surface it is in.
-//
-// ab - ba is a half turn taking a and b to their inverses. If the group is that of a punctured torus
-// with a surface on each side of the limit set, it fixes one point in each. The same goes for its
-// products with a and b, but where there is a cusp, some of these are in the limit set. If a and b
-// don't cross, as for a sphere with three holes, a point of each side is fixed by the sum or
-// difference of them, leaving out their traces.
-function landmarks(gens: CMat[]): { point: Point; color: number }[] {
-  if (gens.length < 2) return []
-  const [a, b] = gens.map(mnormalize)
-  const add = (m: CMat, n: CMat, sign: number) => m.map((z, i) => ({ re: z.re + sign * n[i].re, im: z.im + sign * n[i].im })) as CMat
-  const traceless = (m: CMat): CMat => {
-    const half = { re: (m[0].re + m[3].re) / 2, im: (m[0].im + m[3].im) / 2 }
-    return [csub(m[0], half), m[1], m[2], csub(m[3], half)]
-  }
-  const turn = add(mmul(a, b), mmul(b, a), -1)
-  const [a0, b0] = [traceless(a), traceless(b)]
-  return [turn, mmul(turn, a), mmul(turn, b), add(a0, b0, -1), add(a0, b0, 1)].flatMap(m => {
-    const root = csqrt(det(m))
-    if (cnorm(root) < 1e-6) return []
-    // The fixed points are the eigenvectors for i√det and -i√det, in that order.
-    return [1, -1].map((sign, color) => {
-      const s = { re: -sign * root.im, im: sign * root.re }
-      const [v, w] = [[m[1], csub(s, m[0])], [csub(s, m[3]), m[2]]].sort((v, w) => cnormsq(w[0]) + cnormsq(w[1]) - cnormsq(v[0]) - cnormsq(v[1]))[0]
-      const q = cmul(v, cconj(w))
-      return { point: [q.re, -q.im, (cnormsq(v) - cnormsq(w)) / 2, (cnormsq(v) + cnormsq(w)) / 2], color }
-    })
-  })
 }
 
 // The quotient of hyperbolic space by a discrete group, from inside. The camera is always in the
@@ -161,14 +92,14 @@ export class InsideView {
   #sky: GPUBuffer
 
   #faces: Face[] = []
-  #frames: Frames | undefined
+  #camera: Camera
   // If the domain is unfinished, the parts of it past these planes are walled off, and so are those
   // further than #reach from the middle towards an unfinished place on the sphere.
   #walls: Point[] = []
   #reach = 0
   #many = false
-  #openings: Float32Array = new Float32Array()
-  #signs: Sign[] = []
+  #openings: Float32Array<ArrayBuffer> = new Float32Array()
+  #signs: Float32Array<ArrayBuffer> = new Float32Array()
   #signPicture: GPUTexture
   #signSampler: GPUSampler
   #unfinished = 0
@@ -197,7 +128,8 @@ export class InsideView {
   #sinceChange = 0
   #abort = new AbortController()
 
-  constructor(device: GPUDevice, canvas: HTMLCanvasElement, context: GPUCanvasContext, format: GPUTextureFormat) {
+  constructor(device: GPUDevice, canvas: HTMLCanvasElement, context: GPUCanvasContext, format: GPUTextureFormat, core: Core) {
+    this.#camera = new Camera(core)
     this.#device = device
     this.#canvas = canvas
     this.#context = context
@@ -235,7 +167,7 @@ export class InsideView {
     this.#signSampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear' })
     this.#signPicture = signTexture(device)
     this.#uniform = device.createBuffer({ size: 4 * UNIFORM_FLOATS, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-    this.#sky = device.createBuffer({ size: 4 * (SKY_SIZE ** 2 + RULER_SIZE ** 2), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    this.#sky = device.createBuffer({ size: 4 * (SKY_TEXELS + RULER_TEXELS), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
 
     const options = { signal: this.#abort.signal }
     canvas.addEventListener('pointerdown', this.#down, options)
@@ -282,27 +214,27 @@ export class InsideView {
     if (!this.#avoidWalls()) this.#pose = [...right, ...cross(back, right), ...back, 0, 0, 0, 1]
   }
 
-  // `gens` are the isometries, in the same order as their colors. If `drag` is the same as last
-  // time, the group has only changed a little.
-  setDomain(domain: DomainResult | undefined, gens: CMat[], drag: object | undefined, colors: Colors) {
+  // Nothing is shown unless the domain has what is needed for this. If `drag` is the same as last time, the
+  // group has only changed a little.
+  setDomain(domain: DomainResult | undefined, drag: object | undefined, colors: Colors) {
     this.#bindings = undefined
     this.#dirty = true
-    if (!domain || !canEnter(domain)) return
+    const inside = domain?.inside
+    if (!inside) return
     const b = domain.base
     const base = [0, 2, 4, 6].map(i => ({ re: b[i], im: b[i + 1] })) as CMat
     this.#faces = readFaces(domain)
-    const cuts = new Float32Array(domain.cuts)
-    this.#walls = Array.from({ length: cuts.length / 4 }, (_, i) => {
-      const cut = [...cuts.subarray(4 * i, 4 * i + 4)]
-      return times(cut, 1 / Math.sqrt(1 - cut[3] ** 2))
-    })
+    const walls = new Float64Array(inside.walls)
+    this.#walls = Array.from({ length: walls.length / 4 }, (_, i) => [...walls.subarray(4 * i, 4 * i + 4)])
     this.#openings = new Float32Array(domain.openings)
     this.#unfinished = domain.unfinished
-    // Only a group that looks geometrically infinite has unfinished places.
-    const infinite = this.#unfinished > 0 || this.#walls.length > 0
-    this.#reach = infinite ? Math.max(MIN_REACH, ...this.#walls.map(w => Math.asinh(w[3]))) : 0
-    this.#many = infinite || this.#faces.length > MANY_FACES
-    this.#signs = !infinite ? [] : findSigns(this.#faces.map(f => f.normal), this.#walls, this.#openings, this.#unfinished, this.#reach)
+    this.#signs = new Float32Array(inside.signs)
+    const [x, y, z, t, reach, arcLists] = new Float64Array(inside.other)
+    this.#vertex = [x, y, z, t]
+    this.#reach = reach
+    this.#arcLists = arcLists
+    this.#many = reach > 0 || this.#faces.length > MANY_FACES
+    this.#camera.load(inside.scene)
     // The domain's middle can move when the group changes, but the camera stays where it was.
     if (this.#base && drag === this.#drag) this.#pose = compose(lorentz(mnormalize(mmul(minv(base), this.#base))), this.#pose)
     this.#base = base
@@ -310,44 +242,25 @@ export class InsideView {
     if (drag !== this.#drag || !this.#avoidWalls()) this.reset()
     this.#drag = drag
 
-    const lines = domainLines(this.#faces, SHORTEST_EDGE)
-    const pieces = [...this.#loops(gens, colors.generators), ...axes(lines)]
-    const cusps = findCusps(this.#faces, [...this.#faces.map(f => f.normal), ...this.#walls], pieces, v => isUnfinished(this.#openings, this.#unfinished, v))
-    const frames = new Frames(this.#faces, this.#walls, lines, pieces, face => cusps.get(face)!.map(c => c.point))
-    this.#frames = frames
-    // The planes that meet each face.
-    const neighbors: number[] = []
-    // The camera's frame isn't on a face, and its place is set for each picture.
-    const data = Array<number>(FRAME_FLOATS).fill(0)
-    for (const { face, meeting, place: frame, others, next } of frames.frames) {
-      const { normal, element, word } = face
-      const start = neighbors.length / 4
-      for (const f of meeting) neighbors.push(...negated(seenFrom(frame, f.normal)))
-      const rotation = turns(element) ? 1 - (element[0].re + element[3].re) ** 2 / 4 : 0
-      const turn = mmul(minv(frame), mmul(element, frame))
-      const end = neighbors.length / 4
-      // The other frames of the face, nearest first: where each is, its number, and what takes this
-      // frame to it.
-      const seen = others.map(({ frame: number, place }) => ({ number, at: column(lorentz(mmul(minv(frame), place)), 3), move: mmul(minv(place), frame) }))
-      for (const { number, at, move } of seen.sort((a, b) => a.at[3] - b.at[3])) neighbors.push(...negated(at), ...flat(move), number, 0, 0, 0)
-      const cusp = neighbors.length / 4
-      neighbors.push(...cusps.get(face)!.flatMap(c => cuspData(frame, c)))
-      data.push(...flat(frame), ...negated(seenFrom(frame, normal)), ...wordColor(word), rotation, ...flat(turn), start, end, cusp, neighbors.length / 4, next, 0, 0, 0)
+    // Each piece has the number of its isometry in place of its color, or -1 if it is the axis of a rotation.
+    const pieces = new Float32Array(inside.pieces.slice(0))
+    for (let i = 8; i < pieces.length; i += PIECE_FLOATS) {
+      pieces.set(pieces[i] < 0 ? AXIS_COLOR : colors.generators[2 * pieces[i]] ?? [0.5, 0.5, 0.5], i)
     }
-    this.#arcLists = frames.nearby.length
-    const arcs = nearestArcs(this.#openings, this.#unfinished, this.#arcLists)
-    const nearbyLists = new Uint32Array(this.#arcLists + arcs.length)
-    nearbyLists.set(frames.nearby)
-    nearbyLists.set(arcs, this.#arcLists)
     for (const buffer of this.#buffers) buffer.destroy()
-    this.#buffers = [data, pieces.flatMap(pieceData), this.#openings, neighbors, frames.exits, frames.steps, nearbyLists].map(data => {
+    this.#buffers = [inside.frames, pieces, this.#openings, inside.neighbors, inside.exits, inside.steps, inside.nearby].map(data => {
       // A binding can't be empty, so there is room for at least one of each.
-      const buffer = this.#device.createBuffer({ size: 4 * Math.max(data.length, FRAME_FLOATS), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-      this.#device.queue.writeBuffer(buffer, 0, data instanceof Uint32Array ? data : Float32Array.from(data))
+      const buffer = this.#device.createBuffer({ size: Math.max(data.byteLength, 4 * FRAME_FLOATS), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      this.#device.queue.writeBuffer(buffer, 0, data)
       return buffer
     })
-    this.#device.queue.writeBuffer(this.#sky, 0, this.#skyMap(colors.background, landmarks(gens)))
-    this.#device.queue.writeBuffer(this.#sky, 4 * SKY_SIZE ** 2, skyRuler(this.#faces))
+    // The number of the surface at each place gives its color.
+    const skies = SKIES.map(color => {
+      const [r, g, b] = color.map((x, i) => Math.round(255 * (0.85 * x + 0.15 * colors.background[i])))
+      return r | (g << 8) | (b << 16)
+    })
+    this.#device.queue.writeBuffer(this.#sky, 0, new Uint32Array(inside.sky).map(surface => skies[surface % skies.length]))
+    this.#device.queue.writeBuffer(this.#sky, 4 * SKY_TEXELS, inside.ruler)
     const [frameBuffer, pieceBuffer, openingBuffer, neighborBuffer, exits, steps, nearby] = this.#buffers
     const bound = { 0: this.#uniform, 1: frameBuffer, 2: pieceBuffer, 3: this.#sky, 6: openingBuffer, 7: neighborBuffer, 8: exits, 9: steps, 10: nearby }
     this.#bindings = this.#device.createBindGroup({
@@ -444,8 +357,7 @@ export class InsideView {
     const encoder = this.#device.createCommandEncoder()
     const [r, g, b] = colors.background
     const clearValue = { r, g, b, a: 1 }
-    const frames = this.#frames
-    if (!this.#bindings || !frames) {
+    if (!this.#bindings) {
       const canvas = { view: this.#context.getCurrentTexture().createView(), clearValue, loadOp: 'clear' as const, storeOp: 'store' as const }
       encoder.beginRenderPass({ colorAttachments: [canvas] }).end()
       return encoder
@@ -456,18 +368,17 @@ export class InsideView {
     const f = new Float32Array(UNIFORM_FLOATS)
     const u = new Uint32Array(f.buffer)
     f.set([...colors.background, (2 * TAN_HALF_FOV) / height, ...colors.foreground], 0)
-    u[7] = frames.count
+    u[7] = this.#faces.length + this.#walls.length
     f.set([width, height], 8)
     f.set(negated(this.#vertex), 12)
     u[16] = this.#unfinished
     f[17] = this.#reach && Math.cosh(this.#reach)
     u[18] = this.#arcLists
-    u[19] = this.#signs.length
-    this.#signs.forEach(({ place, toSign, size, curve }, i) => f.set([...toSign, size, Math.cosh(Math.max(Math.acosh(place[3]) - 2 * size, 0)), curve], 20 + 12 * i))
-    const pose = fromLorentz(this.#pose)
-    const camera = frames.setCamera(pose)
+    u[19] = this.#signs.length / 12
+    f.set(this.#signs, 20)
+    const camera = this.#camera.move(this.#pose)
     const [frameBuffer, , , , exits, steps, nearby] = this.#buffers
-    this.#device.queue.writeBuffer(frameBuffer, 0, new Float32Array(flat(pose)))
+    this.#device.queue.writeBuffer(frameBuffer, 0, camera.frame)
     this.#device.queue.writeBuffer(exits, 0, camera.exits)
     this.#device.queue.writeBuffer(steps, 0, camera.steps)
     this.#device.queue.writeBuffer(nearby, 0, camera.ranges)
@@ -516,271 +427,6 @@ export class InsideView {
     }
     this.#pose = [...done.flat(), ...p]
     this.#dirty = true
-  }
-
-  // The edges of the tree from its middle, one for each isometry. In the quotient they are loops.
-  // Going through a face moves an edge to another copy of it, so this finds all of the copies that
-  // are in the domain. That includes those with only their side in it, as they are thick.
-  #loops(gens: CMat[], colors: RGB[]): ColoredPiece[] {
-    const out: ColoredPiece[] = []
-    const base = this.#base!
-    let start = apply(lorentz(minv(base)), [0, 0, 0, 1])
-    let toDomain: Matrix[] = []
-    for (let i = 0; i < 500; i++) {
-      const face = furthest(this.#faces, start)
-      if (!face) break
-      start = apply(face.pairing, start)
-      toDomain.push(face.pairing)
-    }
-    this.#vertex = start
-    gens.forEach((g, index) => {
-      const m = lorentz(mmul(mmul(minv(base), mnormalize(g)), base))
-      let end = apply(m, apply(lorentz(minv(base)), [0, 0, 0, 1]))
-      for (const pairing of toDomain) end = apply(pairing, end)
-      const cosh = -product(start, end)
-      if (!(cosh > 1 + 1e-9)) return
-      const length = Math.acosh(cosh)
-      const d = times(plus(end, start, -cosh), 1 / Math.sinh(length))
-      const first = this.#clip({ p: start, d, low: 0, high: length })
-      const copies = first ? [first] : []
-      for (let k = 0; k < copies.length; k++) {
-        for (const { pairing } of this.#faces) {
-          if (copies.length >= MAX_PIECES / gens.length) break
-          const { p, d, low, high } = copies[k]
-          const copy = this.#clip({ p: apply(pairing, p), d: apply(pairing, d), low, high })
-          if (!copy) continue
-          // They start from the middle of what is in the domain, so if two are the same then they
-          // start from the same point, though they could go opposite ways.
-          const near = (a: Point, b: Point, sign = 1) => Math.hypot(...plus(a, b, -sign)) < 1e-3 * copy.p[3]
-          if (!copies.some(c => near(c.p, copy.p) && (near(c.d, copy.d) || near(c.d, copy.d, -1)))) copies.push(copy)
-        }
-      }
-      for (const { p, d, low, high } of copies) {
-        out.push({ p, d, low: Math.tanh(low), high: Math.tanh(high), radius: LOOP_RADIUS, color: colors[2 * index] ?? [0.5, 0.5, 0.5] })
-      }
-    })
-    return out
-  }
-
-  // Moves the start of a rod to the middle of the part of it in the domain, so that it is accurate
-  // there. Returns undefined if none of it is.
-  #clip({ p, d, low, high }: Rod): Rod | undefined {
-    const reach = Math.sinh(1.01 * LOOP_RADIUS)
-    let [from, to] = [low, high]
-    for (const { normal } of this.#faces) {
-      // At a distance t along it, this is how far it is past the face: a e^t + b e^-t < reach.
-      const [at, speed] = [product(normal, p), product(normal, d)]
-      const [a, b] = [(at + speed) / 2, (at - speed) / 2]
-      const square = reach * reach - 4 * a * b
-      if (square < 0) {
-        if (a > 0) return undefined
-        continue
-      }
-      const root = reach + Math.sqrt(square)
-      if (a > 0) to = Math.min(to, Math.log(root / (2 * a)))
-      if (b > 0) from = Math.max(from, Math.log((2 * b) / root))
-    }
-    if (from > to) return undefined
-    const t = (from + to) / 2
-    const [cosh, sinh] = [Math.cosh(t), Math.sinh(t)]
-    const moved = plus(times(p, cosh), d, sinh)
-    const q = times(moved, 1 / Math.sqrt(-product(moved, moved)))
-    const along = plus(times(d, cosh), p, sinh)
-    const e = plus(along, q, product(along, q))
-    return { p: q, d: times(e, 1 / Math.sqrt(product(e, e))), low: low - t, high: high - t }
-  }
-
-  // Colors the parts of the sphere at infinity in the domain, with one color for each surface
-  // that they are glued into.
-  // The landmarks say which surface has which color, so that depends only on the isometries, and
-  // not on what they were before.
-  #skyMap(background: RGB, landmarks: { point: Point; color: number }[]): Uint32Array<ArrayBuffer> {
-    const n = SKY_SIZE
-    const planes = this.#faces.map(f => f.normal)
-    const free = (v: Point) => planes.every(p => product(p, v) < 0)
-    const unit = (x: number, y: number, z: number): Point => {
-      const r = Math.hypot(x, y, z)
-      return [x / r, y / r, z / r, 1]
-    }
-    const directions = Array.from({ length: n * n }, (_, i) => {
-      const [x, y] = [(2 * ((i % n) + 0.5)) / n - 1, (2 * (Math.floor(i / n) + 0.5)) / n - 1]
-      const z = 1 - Math.abs(x) - Math.abs(y)
-      return z >= 0 ? unit(x, y, z) : unit((1 - Math.abs(y)) * Math.sign(x), (1 - Math.abs(x)) * Math.sign(y), z)
-    })
-    const parent = directions.map((v, i) => (free(v) ? i : -1))
-    const find = (i: number): number => {
-      while (parent[i] !== i) i = parent[i] = parent[parent[i]]
-      return i
-    }
-    // Whether the arc between two points stays in the domain. Two faces that meet at a cusp touch
-    // there, so it can't go through the cusp either. The planes are only good to about 1e-6, which
-    // could leave a gap there.
-    const between = (a: Point, b: Point) => {
-      const cosine = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-      const side = unit(b[0] - cosine * a[0], b[1] - cosine * a[1], b[2] - cosine * a[2])
-      return planes.every(p => {
-        const [u, v] = [p[0] * a[0] + p[1] * a[1] + p[2] * a[2], p[0] * side[0] + p[1] * side[1] + p[2] * side[2]]
-        // It is u cos θ + v sin θ along the arc.
-        const end = p[0] * b[0] + p[1] * b[1] + p[2] * b[2]
-        const size = Math.hypot(u, v)
-        const inside = v > 0 && u > size * cosine
-        return (inside ? size : Math.max(u, end)) - p[3] < -1e-5 * p[3]
-      })
-    }
-    for (let i = 0; i < n * n; i++) {
-      // Diagonals too, as the part next to a cusp gets very thin.
-      const [column, below] = [i % n, i + n < n * n]
-      for (const j of [column < n - 1 ? i + 1 : -1, below ? i + n : -1, below && column < n - 1 ? i + n + 1 : -1, below && column > 0 ? i + n - 1 : -1]) {
-        if (j < 0 || parent[i] < 0 || parent[j] < 0 || find(i) === find(j)) continue
-        if (between(directions[i], directions[j])) parent[find(i)] = find(j)
-      }
-    }
-    // The edges of the map are folded together.
-    for (let k = 0; k < n; k++) {
-      for (const [i, j] of [[k, n - 1 - k], [n * (n - 1) + k, n * n - 1 - k], [n * k, n * (n - 1 - k)], [n * k + n - 1, n * (n - 1 - k) + n - 1]]) {
-        if (parent[i] >= 0 && parent[j] >= 0 && between(directions[i], directions[j])) parent[find(i)] = find(j)
-      }
-    }
-    // The grid misses narrow passages, so also follow the edges of the parts, which are arcs of the
-    // circles where the faces meet the sphere.
-    const cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-    const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-    const turn = 2 * Math.PI
-    const wrap = (x: number) => x - turn * Math.floor(x / turn)
-    const circles = planes.map(p => {
-      const size = Math.hypot(p[0], p[1], p[2])
-      const axis = unit(p[0], p[1], p[2])
-      const e = unit(...(cross(axis, Math.abs(axis[0]) < 0.6 ? [1, 0, 0] : [0, 1, 0]) as [number, number, number]))
-      const arcs: { start: number; length: number; id: number }[] = []
-      return { axis, e, f: cross(axis, e), cosine: p[3] / size, sine: Math.sqrt(1 - (p[3] / size) ** 2), arcs }
-    })
-    // Arcs ending where two circles meet, by the circle, the other one, and which of the two places.
-    const ends = new Map<string, number>()
-    circles.forEach((c, i) => {
-      // The angles covered by other faces. Where one only touches, at a cusp, that is a single angle.
-      const covered: { from: number; to: number; by: number }[] = []
-      let whole = false
-      planes.forEach((q, j) => {
-        if (i === j) return
-        const [x, y] = [dot(q, c.e), dot(q, c.f)]
-        const cosine = (q[3] - c.cosine * dot(q, c.axis)) / (c.sine * Math.hypot(x, y))
-        const touching = Math.abs(product(planes[i], q) + 1) < 1e-5 * planes[i][3] * q[3]
-        if (cosine >= 1 && !touching) return
-        if (cosine <= -1) whole = true
-        const half = touching ? 0 : Math.acos(Math.max(-1, cosine))
-        const from = wrap(Math.atan2(y, x) - half)
-        covered.push({ from, to: from + 2 * half, by: j })
-      })
-      if (whole) return
-      const add = (start: number, length: number) => {
-        parent.push(parent.length)
-        c.arcs.push({ start: wrap(start), length, id: parent.length - 1 })
-        return parent.length - 1
-      }
-      if (covered.length === 0) {
-        add(0, turn)
-        return
-      }
-      covered.sort((a, b) => a.from - b.from)
-      // Start from the one reaching furthest past the end of the circle.
-      let last = covered.reduce((a, b) => (b.to > a.to ? b : a))
-      let reach = last.to - turn
-      for (const next of covered) {
-        // Shorter ones come from rounding, where several faces meet at a cusp.
-        if (next.from - reach > 2e-3) {
-          const id = add(reach, next.from - reach)
-          ends.set(`${i} ${last.by} +`, id)
-          ends.set(`${i} ${next.by} -`, id)
-        }
-        if (next.to > reach) [last, reach] = [next, next.to]
-      }
-    })
-    for (const [key, id] of ends) {
-      const [i, j, side] = key.split(' ')
-      const other = ends.get(`${j} ${i} ${side === '+' ? '-' : '+'}`)
-      if (other !== undefined) parent[find(id)] = find(other)
-    }
-    const arcAt = (c: (typeof circles)[number], v: number[]) => {
-      const angle = Math.atan2(dot(v, c.f), dot(v, c.e))
-      return c.arcs.find(a => wrap(angle - a.start) <= a.length)?.id
-    }
-    // The arc nearest to a point in the domain. Nothing can be in between.
-    const nearest = (v: Point) => {
-      let [best, least]: [(typeof circles)[number] | undefined, number] = [undefined, Infinity]
-      for (const c of circles) {
-        const distance = Math.acos(Math.max(-1, Math.min(1, dot(v, c.axis)))) - Math.acos(c.cosine)
-        if (distance < least) [best, least] = [c, distance]
-      }
-      return best && arcAt(best, v)
-    }
-    directions.forEach((v, i) => {
-      const arc = parent[i] < 0 ? undefined : nearest(v)
-      if (arc !== undefined) parent[find(i)] = find(arc)
-    })
-    // Where a part ends at a face, it carries on from the paired face.
-    this.#faces.forEach(({ normal, pairing }, i) => {
-      const paired = times(apply(pairing, normal), -1)
-      const other = circles[planes.reduce((best, p, j) => (Math.hypot(...plus(p, paired, -1)) < Math.hypot(...plus(planes[best], paired, -1)) ? j : best), 0)]
-      const c = circles[i]
-      for (const { start, length, id } of c.arcs) {
-        const angle = start + length / 2
-        const v = [0, 1, 2].map(k => c.cosine * c.axis[k] + c.sine * (Math.cos(angle) * c.e[k] + Math.sin(angle) * c.f[k]))
-        const arc = arcAt(other, apply(pairing, [...v, 1]))
-        if (arc !== undefined) parent[find(id)] = find(arc)
-      }
-    })
-
-    const toDomain = lorentz(minv(this.#base!))
-    // Moves a point at infinity into the domain, if it isn't in the limit set.
-    const enter = (v: Point) => {
-      for (let i = 0; i < 200; i++) {
-        v = unit(v[0], v[1], v[2])
-        const face = furthest(this.#faces, v)
-        if (!face) break
-        v = apply(face.pairing, v)
-      }
-      return v
-    }
-    const labels = directions.map((_, i) => (parent[i] < 0 ? -1 : find(i)))
-    const counts = new Map<number, number>()
-    for (const label of labels) if (label >= 0) counts.set(label, (counts.get(label) ?? 0) + 1)
-    const order = [...counts.keys()].sort((a, b) => counts.get(b)! - counts.get(a)!)
-    const colorOf = new Map<number, number>()
-    const give = (label: number, color: number) => {
-      const taken = new Set(colorOf.values())
-      while (taken.has(color)) color = color === 1 && !taken.has(0) ? 0 : color + 1
-      colorOf.set(label, color)
-    }
-    // One on its own is always the first color.
-    for (const { point, color } of order.length > 1 ? landmarks : []) {
-      if (colorOf.size === order.length) break
-      const v = enter(apply(toDomain, point))
-      // It could be in the limit set, or on the edge of the domain. So look all around it, and
-      // leave it out if that isn't all in the same surface.
-      const found = new Set<number | undefined>()
-      for (const [x, y, z] of [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1], [1, -1, 1], [-1, 1, 1], [1, 1, -1]]) {
-        for (const e of [0.015, -0.015]) {
-          const arc = nearest(enter(unit(v[0] + e * x, v[1] + e * y, v[2] + e * z)))
-          found.add(arc === undefined ? undefined : find(arc))
-        }
-      }
-      found.delete(undefined)
-      const [label] = found
-      if (found.size === 1 && counts.has(label!) && !colorOf.has(label!)) give(label!, color)
-    }
-    for (const label of order) if (!colorOf.has(label)) give(label, 0)
-    // Spread a little past the edges, where a texel is only partly in the domain.
-    for (let pass = 0; pass < 2; pass++) {
-      const old = [...labels]
-      old.forEach((label, i) => {
-        if (label < 0) labels[i] = [i - 1, i + 1, i - n, i + n].map(j => old[j] ?? -1).find(l => l >= 0) ?? -1
-      })
-    }
-    return Uint32Array.from(labels, label => {
-      const color = SKIES[(colorOf.get(label) ?? 0) % SKIES.length]
-      const [r, g, b] = color.map((x, i) => Math.round(255 * (0.85 * x + 0.15 * background[i])))
-      return r | (g << 8) | (b << 16)
-    })
   }
 
   // The isometry moving the camera's starting place by v, in its own directions.

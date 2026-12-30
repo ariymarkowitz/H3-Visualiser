@@ -119,9 +119,19 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+/// The surfaces at infinity of the quotient, which the openings are glued together into.
+#[derive(Default)]
+pub struct Surfaces {
+    circles: Vec<Circle>,
+    arcs: Vec<Arc>,
+    /// Which surface each arc is on the edge of a part of, as the number of one of its arcs.
+    surface: Vec<usize>,
+    /// Whether that surface is unfinished, for each arc.
+    unfinished: Vec<bool>,
+}
+
 /// The elements are those of the faces that reach inside the ball.
-/// The unfinished ones come first.
-pub(crate) fn openings(active: &[Element]) -> Vec<Opening> {
+pub(crate) fn surfaces(active: &[Element]) -> Surfaces {
     let mut circles: Vec<Circle> = vec![];
     for e in active {
         // Rounding can leave two faces from the same element.
@@ -191,35 +201,59 @@ pub(crate) fn openings(active: &[Element]) -> Vec<Opening> {
             let whole = arcs[i].turn >= TAU && arcs[*j].turn >= TAU;
             whole || distance(ends[*j].0, start).max(distance(ends[*j].1, end)) < ROUGHLY
         };
-        match pair.and_then(|(_, c)| (0..arcs.len()).filter(|&j| arcs[j].circle == c).find(fits)) {
+        let pair = pair.map(|p| p.1);
+        match pair.and_then(|c| (0..arcs.len()).filter(|&j| arcs[j].circle == c).find(fits)) {
             Some(j) => {
                 let (a, b) = (find(&mut parent, i), find(&mut parent, j));
                 parent[a] = b;
             }
-            None => loose.push(i),
+            None => loose.push((i, pair)),
         }
     }
-    let mut unfinished = vec![false; arcs.len()];
-    for i in loose {
-        unfinished[find(&mut parent, i)] = true;
+    let surface: Vec<usize> = (0..arcs.len()).map(|i| find(&mut parent, i)).collect();
+    let unfinished = surface.iter().map(|&s| loose.iter().any(|&(i, _)| surface[i] == s)).collect();
+    // What is missing can be small, so those still go with whatever is on the other side of their middles.
+    for (i, pair) in loose {
+        let Some(circle) = pair else { continue };
+        let middle = act_klein(&circles[arcs[i].circle].m.inv(), circles[arcs[i].circle].at(arcs[i].from + arcs[i].turn / 2.0));
+        if let Some(j) = arc_at(&arcs, circle, circles[circle].angle(middle)) {
+            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+            parent[a] = b;
+        }
+    }
+    let surface = (0..arcs.len()).map(|i| find(&mut parent, i)).collect();
+    Surfaces { circles, arcs, surface, unfinished }
+}
+
+impl Surfaces {
+    /// The openings, as sent to the shader. The unfinished ones come first.
+    pub fn openings(&self) -> Vec<Opening> {
+        let mut out = vec![];
+        for (i, circle) in self.circles.iter().enumerate() {
+            let plane = pack_v3(circle.n, circle.off);
+            let before = out.len();
+            for (k, a) in self.arcs.iter().enumerate().filter(|(_, a)| a.circle == i) {
+                let middle = scale(sub(circle.at(a.from + a.turn / 2.0), circle.middle), 1.0 / circle.radius);
+                let half = if a.turn >= TAU { -1.0 } else { (a.turn / 2.0).cos() };
+                let state = self.unfinished[k] as u8 as f32;
+                out.push(Opening { plane, arc: pack_v3(middle, half), unfinished: [state, 0.0, 0.0, 0.0] });
+            }
+            if out.len() == before {
+                out.push(Opening { plane, arc: [0.0, 0.0, 0.0, 2.0], unfinished: [0.0; 4] });
+            }
+        }
+        out.sort_by(|a, b| b.unfinished[0].total_cmp(&a.unfinished[0]));
+        out
     }
 
-    let mut out = vec![];
-    for (i, circle) in circles.iter().enumerate() {
-        let plane = pack_v3(circle.n, circle.off);
-        let before = out.len();
-        for (k, a) in arcs.iter().enumerate().filter(|(_, a)| a.circle == i) {
-            let middle = scale(sub(circle.at(a.from + a.turn / 2.0), circle.middle), 1.0 / circle.radius);
-            let half = if a.turn >= TAU { -1.0 } else { (a.turn / 2.0).cos() };
-            let state = unfinished[find(&mut parent, k)] as u8 as f32;
-            out.push(Opening { plane, arc: pack_v3(middle, half), unfinished: [state, 0.0, 0.0, 0.0] });
-        }
-        if out.len() == before {
-            out.push(Opening { plane, arc: [0.0, 0.0, 0.0, 2.0], unfinished: [0.0; 4] });
-        }
+    /// Which surface a direction leads to. None if it isn't in the domain, or there are no edges, so there is
+    /// only one.
+    pub fn at(&self, v: V3) -> Option<usize> {
+        // Nothing can be between the direction and the nearest arc.
+        let away = |c: &Circle| dot(c.n, v).clamp(-1.0, 1.0).acos() - c.off.acos();
+        let (circle, _) = self.circles.iter().map(away).enumerate().min_by(|a, b| a.1.total_cmp(&b.1)).filter(|c| c.1 >= 0.0)?;
+        arc_at(&self.arcs, circle, self.circles[circle].angle(v)).map(|k| self.surface[k])
     }
-    out.sort_by(|a, b| b.unfinished[0].total_cmp(&a.unfinished[0]));
-    out
 }
 
 fn pack_v3(v: V3, w: f64) -> [f32; 4] {

@@ -123,9 +123,9 @@ override UNFINISHED: bool = false;
 override MANY_FACES: bool = false;
 
 const SKY_SIZE = 96.0;
-// Matches ruler.ts.
+// Matches ruler.rs.
 const RULER_SIZE = 65.0;
-// These match frames.ts.
+// These match frames.rs.
 const GRID = 3;
 const CELLS = 6 * GRID * GRID;
 const HEADER = 4 * CELLS;
@@ -241,7 +241,7 @@ fn show(@builtin(position) position: vec4f) -> @location(0) vec4f {
 }
 
 // How long the same length is at each place in the sky, as an angle from the middle of the domain. See
-// ruler.ts.
+// ruler.rs.
 fn skyLength(v: vec3f) -> f32 {
   let place = onMap(v) * (RULER_SIZE - 1.0);
   let corner = clamp(floor(place), vec2f(0.0), vec2f(RULER_SIZE - 2.0));

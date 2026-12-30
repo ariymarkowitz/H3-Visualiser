@@ -1,6 +1,6 @@
 //! Checks on the app's example groups, whose limit sets are known.
 
-use h3_core::{discrete::{find_proof_in_words, product, Proof}, domain::*, guess::{degenerate_ends, has_degenerate_end, Guess}, math::*, tree::Tree, walk::{limits, Limits}};
+use h3_core::{discrete::{find_proof_in_words, product, Proof}, domain::*, guess::{degenerate_ends, has_degenerate_end, Guess}, hyperboloid::lorentz, inside::Inside, math::*, tree::Tree, walk::{limits, Limits}};
 use std::{f64::consts::PI, time::Instant};
 
 fn m(e: [(f64, f64); 4]) -> M {
@@ -168,6 +168,58 @@ fn domains_close_up() {
         if let Some(complete) = complete {
             assert_eq!(d.complete, complete, "{name}");
             assert_eq!(d.full, full, "{name}");
+        }
+    }
+}
+
+/// What is needed to draw the quotient from inside.
+#[test]
+fn inside_the_quotient() {
+    let groups = [
+        ("schottky", schottky(), 1),
+        ("sanov", sanov(), 2),
+        ("torus", torus(), 2),
+        ("figure eight", figure_eight(), 0),
+        ("parabolic", parabolic(), 1),
+        ("modular", modular(), 2),
+        ("quasifuchsian", grandma(c(1.87, 0.1), c(1.87, -0.1)), 2),
+        ("torsion + cusp", torsion_and_cusp(), 1),
+        ("order 7", rotations(3.0 / 7.0), 1),
+        ("fibre", fibre(), 0),
+    ];
+    for (name, g, surfaces) in groups {
+        let d = Domain::build(&g);
+        let start = Instant::now();
+        let inside = Inside::build(&d, &g);
+        let time = start.elapsed();
+        let count = d.faces.len() + d.cuts.len();
+        println!("inside {name:14} faces {:3} frames {:3} pieces {:3} {time:?}", d.faces.len(), inside.frames.len(), inside.pieces.len());
+        assert_eq!((inside.exits.len(), inside.steps.len()), (count * inside.frames.len(), count * inside.frames.len()), "{name}");
+        assert!(inside.ruler.iter().all(|x| x.is_finite() && *x >= 0.0), "{name}");
+        assert!(inside.frames.iter().chain([&[0.0; 32]]).flatten().all(|x| x.is_finite()), "{name}");
+        if surfaces > 0 {
+            assert_eq!(inside.sky.iter().max(), Some(&(surfaces - 1)), "{name}");
+        }
+        for (i, frame) in inside.frames.iter().enumerate().skip(1) {
+            // Gluing takes each frame to the one on the other side, and back, unless a face is glued to itself.
+            let next = frame[28];
+            if next >= 0.0 && next as usize != i {
+                assert_eq!(inside.frames[next as usize][28] as usize, i, "{name}");
+                let place = |f: &[f32; 32]| M::from_slice(&f[..8].iter().map(|x| *x as f64).collect::<Vec<_>>());
+                let face = d.faces.iter().min_by(|a, b| {
+                    let off = |f: &h3_core::faces::Face| {
+                        let there = lorentz(&f.element.mul(&place(frame)))[3];
+                        let other = lorentz(&place(&inside.frames[next as usize]))[3];
+                        (0..4).map(|k| (there[k] - other[k]).powi(2)).sum::<f64>()
+                    };
+                    off(a).total_cmp(&off(b))
+                });
+                let moved = face.unwrap().element.mul(&place(frame));
+                assert!(moved.same(&place(&inside.frames[next as usize]), 1e-4 * moved.size()), "{name} {i}");
+            }
+        }
+        for step in &inside.steps[count..] {
+            assert!(step[8] >= -1.0 && step[8] < inside.frames.len() as f32, "{name}");
         }
     }
 }

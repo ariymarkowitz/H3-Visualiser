@@ -1,28 +1,15 @@
-import wasmUrl from './h3_core.wasm?url'
-import type { Request, Result } from './core'
+import type { InsideResult, Request, Result } from './core'
+import { loadCore, type Core } from './wasm'
 
-// The exports of wasm/src/lib.rs.
-type Core = { memory: WebAssembly.Memory } & {
-  build_tree(count: number, depth: number, minSize: number, maxVertices: number): void
-  move_tree(count: number): number
-  build_domain(count: number): void
-} & Record<
-  | 'input_ptr'
-  | 'vertices_ptr' | 'vertex_count' | 'edges_ptr' | 'edge_count' | 'generators_ptr' | 'generator_count' | 'tree_truncated'
-  | 'steps_ptr' | 'step_count' | 'face_count' | 'words_ptr' | 'word_count' | 'cancellations_ptr' | 'cancellation_count' | 'grid_ptr' | 'grid_count' | 'points_ptr' | 'point_count' | 'letters_ptr' | 'letter_count' | 'outline_ptr' | 'outline_count' | 'openings_ptr' | 'opening_count' | 'cuts_ptr' | 'cut_count' | 'elements_ptr' | 'base_ptr' | 'domain_complete' | 'limit_set_full' | 'indiscrete_proof' | 'domain_imprecise' | 'class_ptr' | 'class_len' | 'group_guess',
-  () => number
->
-
-const core: Promise<Core> = fetch(wasmUrl)
-  .then(r => r.arrayBuffer())
-  .then(bytes => WebAssembly.instantiate(bytes))
-  .then(({ instance }) => instance.exports as unknown as Core)
+const core = loadCore()
 
 const STEP_BYTES = 64
 const RIM_BYTES = 64
-const ELEMENT_BYTES = 64
+const FACE_BYTES = 144
 const OPENING_BYTES = 48
 const LETTER_BYTES = 64
+// The parts given by inside_ptr, in order.
+const INSIDE_PARTS = ['frames', 'pieces', 'neighbors', 'exits', 'steps', 'nearby', 'sky', 'ruler', 'signs', 'walls', 'scene', 'other'] as const
 
 function run(core: Core, request: Request): Result {
   // Memory can move when it grows, so views are always made fresh.
@@ -49,11 +36,12 @@ function run(core: Core, request: Request): Result {
     return { kind: 'move', ...tree, fits: moved > 0, edges: request.edges || moved === 2 ? edges() : undefined }
   }
 
-  core.build_domain(count)
+  core.build_domain(count, request.inside)
   const openings = read(core.openings_ptr(), OPENING_BYTES * core.opening_count())
   const [name, ...details] = new TextDecoder().decode(read(core.class_ptr(), core.class_len())).split('\n')
   return {
     kind: 'domain',
+    matrices: request.matrices,
     time: performance.now() - start,
     steps: read(core.steps_ptr(), STEP_BYTES * core.step_count()),
     words: read(core.words_ptr(), 4 * core.word_count()),
@@ -65,7 +53,10 @@ function run(core: Core, request: Request): Result {
     openings,
     unfinished: new Float32Array(openings).filter((x, i) => i % (OPENING_BYTES / 4) === 8 && x > 0).length,
     cuts: read(core.cuts_ptr(), 16 * core.cut_count()),
-    elements: read(core.elements_ptr(), ELEMENT_BYTES * core.face_count()),
+    faces: read(core.faces_ptr(), FACE_BYTES * core.faces_len()),
+    inside: core.inside_len(0) > 0
+      ? Object.fromEntries(INSIDE_PARTS.map((name, i) => [name, read(core.inside_ptr(i), core.inside_len(i))])) as unknown as InsideResult
+      : undefined,
     base: Array.from(new Float32Array(read(core.base_ptr(), 32))),
     faceCount: core.face_count(),
     complete: !!core.domain_complete(),
@@ -79,6 +70,6 @@ function run(core: Core, request: Request): Result {
 
 self.onmessage = async ({ data }: MessageEvent<Request>) => {
   const result = run(await core, data)
-  const buffers = result.kind !== 'domain' ? [result.vertices, ...(result.edges ? [result.edges] : [])] : [result.steps, result.words, result.cancellations, result.grid, result.points, result.letters, result.outline, result.openings, result.cuts, result.elements]
+  const buffers = result.kind !== 'domain' ? [result.vertices, ...(result.edges ? [result.edges] : [])] : [result.steps, result.words, result.cancellations, result.grid, result.points, result.letters, result.outline, result.openings, result.cuts, result.faces, ...Object.values(result.inside ?? {})]
   self.postMessage(result, { transfer: buffers })
 }

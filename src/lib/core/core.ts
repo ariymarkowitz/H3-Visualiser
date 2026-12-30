@@ -21,6 +21,8 @@ export type MoveRequest = {
 export type DomainRequest = {
   kind: 'domain'
   matrices: Float64Array
+  // Whether to also work out what is needed to draw the quotient from inside.
+  inside: boolean
 }
 
 export type Request = TreeRequest | MoveRequest | DomainRequest
@@ -47,8 +49,30 @@ export type MoveResult = Omit<TreeResult, 'kind' | 'edges'> & {
 
 export type Result = TreeResult | MoveResult | DomainResult
 
+// What is needed to draw the quotient from inside. The buffers hold GPU data, except for the last few; see
+// wasm/src/inside.rs.
+export interface InsideResult {
+  frames: ArrayBuffer
+  pieces: ArrayBuffer
+  neighbors: ArrayBuffer
+  exits: ArrayBuffer
+  steps: ArrayBuffer
+  nearby: ArrayBuffer
+  sky: ArrayBuffer
+  ruler: ArrayBuffer
+  signs: ArrayBuffer
+  walls: ArrayBuffer
+  // For Camera.
+  scene: ArrayBuffer
+  // The vertex, then how far the domain goes towards an unfinished place on the sphere, or 0 if there is
+  // none, then where the lists of the arcs start.
+  other: ArrayBuffer
+}
+
 export interface DomainResult {
   kind: 'domain'
+  // What it is for.
+  matrices: Float64Array
   time: number
   steps: ArrayBuffer
   // The words of the steps.
@@ -69,8 +93,10 @@ export interface DomainResult {
   unfinished: number
   // Planes that would cut it next.
   cuts: ArrayBuffer
-  // The elements that give the faces, in the same order as the steps but more precise.
-  elements: ArrayBuffer
+  // How the faces are glued together; see readFaces.
+  faces: ArrayBuffer
+  // If it was asked for.
+  inside: InsideResult | undefined
   base: number[]
   faceCount: number
   // Whether a Dirichlet domain was found, so the group is discrete.

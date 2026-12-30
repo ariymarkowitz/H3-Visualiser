@@ -14,10 +14,11 @@
 //! the copies of D around each edge also fit together exactly.
 
 use crate::classify::{classify, Class};
+use crate::faces::{faces, Face as GluedFace};
 use crate::discrete::{breaks_jorgensen, find_dense_translations, find_proof, find_proof_in_words, product, seems_to_break_jorgensen, Proof};
 use crate::guess::{guess, Guess};
 use crate::math::*;
-use crate::openings::{openings, Opening};
+use crate::openings::{surfaces, Opening, Surfaces};
 use crate::tree::symmetric_generators;
 use crate::walk::{limits, Letter, Limits};
 use crate::word::{cancellations, Packed, Word};
@@ -622,8 +623,12 @@ pub struct Domain {
     pub openings: Vec<Opening>,
     /// Planes that would cut it next. What is outside any of them isn't in the domain.
     pub cuts: Vec<[f32; 4]>,
-    /// The elements of the faces, as in the steps but more precise.
-    pub elements: Vec<[f64; 8]>,
+    /// The surfaces that those places are glued together into.
+    pub surfaces: Surfaces,
+    /// What takes the outside of each face into the domain, and its word.
+    elements: Vec<(M, Word)>,
+    /// The faces, with how they are glued together. Some of the elements can be left out.
+    pub faces: Vec<GluedFace>,
 }
 
 pub(crate) fn pack_spinor(s: &Spinor) -> [f32; 4] {
@@ -1042,6 +1047,22 @@ fn translation(n: V3, d: f64) -> M {
 
 impl Domain {
     pub fn build(input: &[M]) -> Domain {
+        let mut domain = Domain::search(input);
+        domain.faces = faces(&domain.elements, domain.complete, domain.is_infinite());
+        domain
+    }
+
+    /// Whether it has places drawn as unfinished. Only a group that looks geometrically infinite does.
+    pub fn is_infinite(&self) -> bool {
+        !self.cuts.is_empty() || self.unfinished() > 0
+    }
+
+    /// How many of the openings are unfinished. They come first.
+    pub fn unfinished(&self) -> usize {
+        self.openings.iter().filter(|o| o.unfinished[0] > 0.0).count()
+    }
+
+    fn search(input: &[M]) -> Domain {
         let given: Vec<_> = symmetric_generators(input).iter().map(|g| (Approx::rounded(g.m), Word::letter(g.label as u8))).collect();
         let (gens, before) = shorten(&given);
         // If the entries are huge, the determinant is only rounding error, and the
@@ -1187,6 +1208,7 @@ impl Domain {
             }
         }
 
+        let surfaces = if !rough && !bad_base { surfaces(&active) } else { Surfaces::default() };
         Domain {
             grid: grid(&steps, face_count),
             cancellations: cancellations(&words.0, &steps[..face_count].iter().map(|s| s.word).collect::<Vec<_>>()),
@@ -1200,8 +1222,10 @@ impl Domain {
             cusp_count,
             outline: if !rough && !bad_base { poly.outline() } else { vec![] },
             cuts: if !complete && !rough && !bad_base { poly.next_cuts(&active) } else { vec![] },
-            openings: if !rough && !bad_base { openings(&active) } else { vec![] },
-            elements: active.iter().map(|e| e.m.inv().0).map(|m| std::array::from_fn(|i| if i % 2 == 0 { m[i / 2].re } else { m[i / 2].im })).collect(),
+            openings: surfaces.openings(),
+            surfaces,
+            elements: active.iter().map(|e| (e.m.inv(), e.word.clone())).collect(),
+            faces: vec![],
             letters: vec![],
             proof: None,
             imprecise: false,

@@ -55,6 +55,11 @@ impl Word {
         &self.0.start
     }
 
+    /// The letters known at the start of its inverse.
+    pub fn inverse_start(&self) -> &[u8] {
+        &self.0.inverse_start
+    }
+
     pub fn inverse(&self) -> Word {
         let Ends { start, inverse_start, length } = &*self.0;
         Word(Rc::new(Ends { start: inverse_start.clone(), inverse_start: start.clone(), length: *length }))
