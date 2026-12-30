@@ -178,7 +178,7 @@
       <label for="domain">Dirichlet domain{!status || status.discrete ? '' : status.outlined ? ' (approximate)' : ' (none)'}</label>
     </div>
     <div class="sidebar-row">
-      <button onclick={copyUrlReference} disabled={urlReferenceCopied}>
+      <button onclick={copyUrlReference}>
         {urlReferenceCopied ? "URL reference copied" : "Copy URL reference"}
       </button>
     </div>
