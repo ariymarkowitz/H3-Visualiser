@@ -29,12 +29,17 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 - The 'Limit set visibility' dropdown hides the limit set, or draws it partly or fully opaque. 'Partial' lets the graph show through, which is useful when the limit set is the whole sphere and hides it.
 
 - The Poincare ball may be rotated by dragging the mouse, and scaled by scrolling. Scrolling in moves up to the surface of the ball, and the limit set stays sharp at any scale.
+- The matrices can also be changed by dragging the tree, where it meets the vertex in the middle. What can be dragged is highlighted, and 'Undo' takes it back.
+    - Dragging a vertex next to the middle moves it parallel to the screen, so turn the ball to move it another way. The vertex for the inverse stays in the same direction, and at the same distance as the one that is dragged.
+    - Dragging the edge to one of those vertices sideways rolls it, along with everything past it. The vertices next to the middle stay where they are.
+
+  Together these can reach any isometry, except for those that fix the middle. Dragging anywhere else rotates the ball.
 
 - The red edges correspond to isometry 1, and the blue edges correspond to isometry 2. The darker shade (lighter shade in dark mode) indicates that the directed edge pointing away from the origin corresponds to the inverse of the corresponding generator.
 
 - The animation buttons will animate the transformation of the graph by either of the given matrices.
 
-- The 'Action' dropdown changes the matrices. 'Undo' goes back, one action at a time, until they are changed in another way.
+- The 'Action' dropdown changes the matrices. 'Undo' goes back, one action at a time, until they are typed in or chosen from the examples.
     - 'Pinch tubes to cusps' moves the matrices smoothly until as many loops as possible in the quotient have shrunk to nothing, so that the tubes around them become cusps. For example, a Schottky group has three disjoint loops to pinch, and a quasifuchsian punctured torus group has one on each side, besides the cusp it has already. It keeps any cusps and relations there are.
     - 'Twist along isometry 1' cuts the quotient along the loop of that isometry, turns one side around once, and glues it back. It ends at the same group, but with isometry 2 multiplied by isometry 1. This keeps the cusps, so it can't be done if the group can't change without losing one.
     - 'Simplify generators' multiplies the generators by each other as long as that makes them shorter. The group stays the same.

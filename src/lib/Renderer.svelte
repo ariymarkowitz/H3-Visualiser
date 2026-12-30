@@ -16,6 +16,10 @@
     // Whether to show the quotient from inside, instead of the ball.
     inside?: boolean
     onstatus?: (status: Status) => void
+    // Called as the tree is dragged, with what gens should be.
+    ongens?: (gens: CMat[]) => void
+    // Called after that, with what they were before.
+    ondragged?: (before: CMat[]) => void
     // Laid over the picture.
     children?: Snippet
   }
@@ -36,7 +40,7 @@
   import { type CMat } from './math/math'
   import { getTheme } from '../style/themes/themes.svelte'
 
-  let { depth, gens, rawColors, letterColors, limitSetColor, limitSetVisibility, domainStyle, animateIso, inside = false, onstatus, children }: RendererProps = $props()
+  let { depth, gens, rawColors, letterColors, limitSetColor, limitSetVisibility, domainStyle, animateIso, inside = false, onstatus, ongens, ondragged, children }: RendererProps = $props()
 
   let canvas: HTMLCanvasElement
   let renderer: Renderer | undefined = $state.raw()
@@ -97,6 +101,8 @@
     Renderer.create(canvas).then(r => {
       if (unmounted) return r.dispose()
       r.onstatus = status => onstatus?.(status)
+      r.handles.onchange = gens => ongens?.(gens)
+      r.handles.ondone = before => ondragged?.(before)
       renderer = r
       resizeObserver.observe(canvas)
       id = requestAnimationFrame(frame)

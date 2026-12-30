@@ -15,6 +15,9 @@ override PIECES: u32 = 1;
 
 // Radius of a vertex, in tube radii.
 const NODE = 1.7;
+// How much larger the vertex and edge that can be dragged are.
+const HELD_NODE = 1.6;
+const HELD_EDGE = 1.7;
 // The width of the thinnest tubes, as a part of leastRadius, and how strong their color is.
 const THINNEST = 0.45;
 const PALEST = 0.65;
@@ -64,7 +67,9 @@ fn edgeVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
   // Below a pixel or so, tubes get narrower more slowly, and paler. They aren't transparent,
   // as then the GPU couldn't skip what is behind them, which is slower.
   let least = leastRadius() * pixelAt(p);
-  let true_radius = tubeRadius(p);
+  // The edges at the origin start there, as it is the first vertex.
+  let held = edge.x == 0u && frame.held == -f32(generator + 1u);
+  let true_radius = tubeRadius(p) * select(1.0, HELD_EDGE, held);
   let thin = min(true_radius / least, 1.0);
   let radius = max(true_radius, least * mix(THINNEST, 1.0, thin));
   let angle = 3.14159265 * (f32(vi / n + (i & 1u)) / f32(PIECES) - 0.5);
@@ -101,6 +106,7 @@ struct NodeVarying {
   @location(1) x: vec3f,
   @location(2) y: vec3f,
   @location(3) p: vec3f,
+  @location(4) @interpolate(flat) color: vec3f,
 }
 
 // A vertex, as the shape with this corner of a square with sides from -1 to 1.
@@ -109,8 +115,11 @@ fn nodeCorner(vertex: u32, corner: vec2f) -> NodeVarying {
   let toEye = normalize(frame.eye - p);
   let x = normalize(cross(frame.up, toEye));
   let y = cross(toEye, x);
-  let q = p + NODE * tubeRadius(p) * (x * corner.x + y * corner.y);
-  return NodeVarying(frame.viewProj * vec4f(q, 1.0), corner, x, y, p);
+  let held = nodeHeld(vertex);
+  let radius = NODE * select(tubeRadius(p), max(HELD_NODE * tubeRadius(p), 5.0 * frame.density * pixelAt(p)), held);
+  let q = p + radius * (x * corner.x + y * corner.y);
+  let color = select(frame.foreground, frame.generators[max(vertex, 1u) - 1u].rgb, held);
+  return NodeVarying(frame.viewProj * vec4f(q, 1.0), corner, x, y, p, color);
 }
 
 // Small ones are octagons. With no soft edges, the GPU can skip those behind something else.
@@ -132,7 +141,7 @@ fn nodeColor(in: NodeVarying) -> vec3f {
   let toEye = normalize(frame.eye - in.p);
   let normal = normalize(in.x * in.across.x + in.y * in.across.y + toEye * z);
   let light = lightFrom();
-  let color = lit(frame.foreground, dot(normal, light), dot(normal, normalize(light + toEye)));
+  let color = lit(in.color, dot(normal, light), dot(normal, normalize(light + toEye)));
   return fog(color, in.p, 1.0);
 }
 

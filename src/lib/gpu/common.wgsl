@@ -23,6 +23,8 @@ struct Frame {
   viewport: vec2f,
   // How far from its place an edge can be drawn, in pixels.
   off: f32,
+  // The generator whose vertex next to the origin is held, from 1. Negative if it is its edge.
+  held: f32,
   // Color, and hyperbolic length of edges, for each generator.
   generators: array<vec4f, 4>,
 }
@@ -58,6 +60,11 @@ fn tubeRadius(p: vec3f) -> f32 {
 // Whether a vertex at p is big enough to draw.
 fn nodeShown(p: vec3f) -> bool {
   return tubeRadius(p) >= 0.6 * pixelAt(p) * frame.density;
+}
+
+// Whether a vertex is held. Those next to the origin come after it, in the order of the generators.
+fn nodeHeld(vertex: u32) -> bool {
+  return vertex > 0u && frame.held == f32(vertex);
 }
 
 // Where a clip position is on screen, in pixels from the middle.

@@ -105,7 +105,11 @@
     animateIdx = animateIdx === i ? undefined : i
   }
 
-  const actions = useActions(() => gens, next => activeIdx.forEach((i, k) => matrices[i] = next[k]))
+  function setGens(next: CMat[]) {
+    activeIdx.forEach((i, k) => matrices[i] = next[k])
+  }
+
+  const actions = useActions(() => gens, setGens)
   let actionList: { action: Action; name: string; enabled: boolean }[] = $derived([
     { action: 'pinch', name: 'Pinch tubes to cusps', enabled: !!status?.discrete },
     { action: 'twist 1', name: 'Twist along isometry 1', enabled: !!status?.discrete && gens.length === 2 },
@@ -156,6 +160,8 @@
       bind:this={picture}
       {gens} {rawColors} {letterColors} {depth} {limitSetColor} {limitSetVisibility} {domainStyle} {animateIso} {inside}
       onstatus={s => status = s}
+      ongens={setGens}
+      ondragged={actions.record}
     >
       {#if status && gens.length > 0}
         <div class="status">

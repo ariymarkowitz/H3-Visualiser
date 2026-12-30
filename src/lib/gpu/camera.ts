@@ -63,6 +63,11 @@ export class OrbitCamera {
     return true
   }
 
+  // Stops it turning after a drag.
+  stop() {
+    this.#velocity = { x: 0, y: 0 }
+  }
+
   dispose() {
     this.#abort.abort()
   }

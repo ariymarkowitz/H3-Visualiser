@@ -132,13 +132,14 @@ fn cullNodes(@builtin(global_invocation_id) id: vec3u) {
   let p = toBall(moved(vertices[i].xyz));
   let clip = frame.viewProj * vec4f(p, 1.0);
   if (offScreen(clip, clip)) { return; }
-  if (!nodeShown(p)) { return; }
+  let held = nodeHeld(i);
+  if (!nodeShown(p) && !held) { return; }
   let radius = 1.7 * drawnRadius(p);
   let seen = 1.0 - covered(onScreen(clip) - radius - 1.0, onScreen(clip) + radius + 1.0);
-  if (seen < BARELY_SEEN) { return; }
+  if (seen < BARELY_SEEN && !held) { return; }
   let last = arrayLength(&draws) - 1u;
   // How far the sides of an octagon are from the circle around it.
-  if (0.076 * radius < min(frame.off / seen, max(frame.off, MOST_OFF))) {
+  if (!held && 0.076 * radius < min(frame.off / seen, max(frame.off, MOST_OFF))) {
     nodes[atomicAdd(&draws[last - 1u].instanceCount, 1u)] = i;
   } else {
     nodes[arrayLength(&nodes) - 1u - atomicAdd(&draws[last].instanceCount, 1u)] = i;

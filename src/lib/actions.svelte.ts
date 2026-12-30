@@ -86,11 +86,17 @@ export function useActions(read: () => CMat[], write: (gens: CMat[]) => void) {
     follow('undoing', last)
   }
 
+  // Remembers a change made some other way, so that it can be undone.
+  function record(before: CMat[]) {
+    if (!isAt(before)) history = [...history, [before, $state.snapshot(read()) as CMat[]]]
+  }
+
   $effect(() => () => worker?.dispose())
 
   return {
     start,
     undo,
+    record,
     stop: finish,
     get running() { return state !== 'still' },
     get canUndo() { return canUndo },
