@@ -12,6 +12,8 @@ use crate::{ruler::ruler, signs::signs, sky::sky};
 use std::f64::consts::PI;
 
 const LOOP_RADIUS: f64 = 0.03;
+/// Two tubes are the same if they are closer together than this part of their radius.
+const SAME: f64 = 0.2;
 /// Matches inside.wgsl.
 const AXIS_RADIUS: f64 = 0.0286;
 const MAX_PIECES: usize = 128;
@@ -187,9 +189,11 @@ fn loops(gens: &[M], base: &M, faces: &[Face]) -> (Vec<(Piece, usize)>, Point) {
                 let Rod { p, d, low, high } = copies[k];
                 let Some(copy) = clip(Rod { p: apply(&face.pairing, p), d: apply(&face.pairing, d), low, high }, faces) else { continue };
                 // They start from the middle of what is in the domain, so if two are the same then they start
-                // from the same point, though they could go opposite ways.
+                // from the same point, though they could go opposite ways. If the group isn't quite discrete, or
+                // the domain is unfinished, going around an edge of it can bring one back slightly to the side,
+                // so ones that nearly fill the same space count as the same.
                 let near = |a: Point, b: Point, sign: f64| {
-                    plus(a, b, -sign).iter().map(|x| x * x).sum::<f64>().sqrt() < 1e-3 * copy.p[3]
+                    plus(a, b, -sign).iter().map(|x| x * x).sum::<f64>().sqrt() < SAME * LOOP_RADIUS * copy.p[3]
                 };
                 if !copies.iter().any(|c| near(c.p, copy.p, 1.0) && (near(c.d, copy.d, 1.0) || near(c.d, copy.d, -1.0))) {
                     copies.push(copy);

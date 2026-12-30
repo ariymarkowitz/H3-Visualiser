@@ -224,6 +224,19 @@ fn inside_the_quotient() {
     }
 }
 
+/// Going around an edge of this domain doesn't quite bring the loops back to where they were. Those copies
+/// shouldn't pile up, as that makes the inside view slow.
+#[test]
+fn loops_are_not_repeated() {
+    let g = [
+        m([(1.6843593158549277, 0.6267655689032242), (0.03556101131814, -1.0330443285786912), (0.014471155653516109, -1.0136784064860584), (-0.0342287323736985, -0.017539834502483507)]),
+        m([(0.9940338247402535, 0.012316740991988118), (1.9898949926177647, -0.010541425665043595), (0.000057955353125116384, 0.00007416401537196019), (1.005966175259747, -0.012316740991988104)]),
+    ];
+    let inside = Inside::build(&Domain::build(&g), &g);
+    let count = |kind: f32| inside.pieces.iter().filter(|p| p[8] == kind).count();
+    assert_eq!([count(0.0), count(1.0)], [2, 2]);
+}
+
 /// The grid shouldn't leave out the best face or shortcut anywhere.
 #[test]
 fn grid_has_the_best_steps() {
