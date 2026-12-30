@@ -603,7 +603,7 @@ fn shade(color: vec3f, facing: f32) -> vec3f {
 
 // The color of the lines that aren't lit, such as those around the sky.
 fn edgeColor() -> vec3f {
-  return mix(inside.foreground, vec3f(0.5), 0.3);
+  return mix(inside.foreground, vec3f(0.5), 0.6);
 }
 
 // The color of the line along an edge of a face. It is lit from the camera, so it is brighter where the ray
