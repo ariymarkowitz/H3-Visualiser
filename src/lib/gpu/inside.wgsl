@@ -600,6 +600,19 @@ fn skipWalls(cusp: u32, plane: vec4f, E: vec4f, F: vec4f, narrow: vec2f) -> vec2
   return vec2f(max(floor(speed * (high * high - 1.0) / (p * high * high + q) / width) - 1.0, 0.0), sky);
 }
 
+// The color of something solid, where it faces the camera this much.
+fn shade(color: vec3f, facing: f32) -> vec3f {
+  return color * (0.35 + 0.65 * facing) + 0.25 * pow(facing, 24.0);
+}
+
+// The color of an edge this far away, which gets flatter. With many faces, this is the same for a round one
+// as for one that is only a strip on a face, so that it doesn't show where one changes to the other.
+fn edgeColor(facing: f32, distance: f32) -> vec3f {
+  let flat = mix(inside.foreground, vec3f(0.5), 0.55 - 0.3 * facing);
+  if (!MANY_FACES) { return flat; }
+  return mix(shade(0.6 * inside.foreground + 0.2, facing), flat, smoothstep(0.5, 3.0, distance));
+}
+
 fn look(offset: vec2f) -> vec3f {
   // Rays end with a break instead of returning, as that is faster.
   // The ray in the current frame, which starts as the camera's. It looks along -z.
@@ -775,6 +788,7 @@ fn look(offset: vec2f) -> vec3f {
     // The loops and the vertex, which are solid.
     var solid = vec3f(0.0);
     var facing = -1.0;
+    var roundEdge = false;
     // How near and far from the middle this piece of the ray gets.
     let reached = 1.001 * nearest * cosh(min(max(abs(begin), abs(end)), 40.0));
     let closest = 0.999 * nearest * cosh(clamp(0.0, begin, end));
@@ -824,6 +838,8 @@ fn look(offset: vec2f) -> vec3f {
       solid = color.rgb;
       // How directly the ray meets the tube.
       facing = root / sinh(2.0 * radius);
+      // The axes of rotations are thicker, and keep their color.
+      roundEdge = isEdge && radius < 1.1 * EDGE_RADIUS;
     }
     let ball = cosh(VERTEX_RADIUS) * cosh(VERTEX_RADIUS);
     let a = -dot(P0, inside.vertex);
@@ -834,12 +850,14 @@ fn look(offset: vec2f) -> vec3f {
       if (at > start && at < u) {
         u = at;
         solid = mix(inside.foreground, vec3f(0.5), 0.5);
+        roundEdge = false;
         facing = -(b + at * a) / sqrt(1.0 - at * at) / sinh(VERTEX_RADIUS);
       }
     }
     if (facing >= 0.0) {
       travelled += atanh(u) - begin;
-      let shaded = solid * (0.35 + 0.65 * min(facing, 1.0)) + 0.25 * pow(min(facing, 1.0), 24.0);
+      var shaded = shade(solid, min(facing, 1.0));
+      if (MANY_FACES && roundEdge) { shaded = edgeColor(min(facing, 1.0), travelled); }
       color += through * mix(inside.background, shaded, clearness(travelled, through, faint));
       through = 0.0;
       break;
@@ -1042,7 +1060,9 @@ fn look(offset: vec2f) -> vec3f {
     let nearestAt = atanh(clamp(sinh(edge) * across / max(direct * direct + across * across + lowest * lowest, 1e-12), -0.99999, 0.99999));
     let core = select(0.0, covered(closestToEdge, EDGE_RADIUS, thickness), nearestAt > -passed && nearestAt < 1.0);
     let band = covered(edge, BAND, width);
-    var paint = mix(paired.rgb, mix(inside.foreground, vec3f(0.5), 0.55 - 0.3 * round), core);
+    // A round edge faces the camera less if the ray goes more along it.
+    let slant = select(1.0, min(sqrt(direct * direct + across * across), 1.0), MANY_FACES);
+    var paint = mix(paired.rgb, edgeColor(round * slant, travelled), core);
     var alpha = max(core, 0.6 * band);
     if (paired.w > 0.0) {
       let turn = frames[next].turn;
