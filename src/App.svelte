@@ -24,6 +24,7 @@
   let limitSetColor: LimitSetColor = $state('generator')
   let limitSetVisibility: LimitSetVisibility = $state('full')
   let showDomain = $state(false)
+  let inside = $state(false)
   let status: Status | undefined = $state()
 
   const guesses = {
@@ -113,12 +114,14 @@
 <main>
   <div class="render-container">
     <Renderer
-      {gens} {rawColors} {letterColors} {depth} {limitSetColor} {limitSetVisibility} {showDomain} {animateIso}
+      {gens} {rawColors} {letterColors} {depth} {limitSetColor} {limitSetVisibility} {showDomain} {animateIso} {inside}
       onstatus={s => status = s}
     >
       {#if status && gens.length > 0}
         <div class="status">
-          {status.edges.toLocaleString()} edges{status.truncated ? ' (limit reached)' : ''}<br>
+          {#if !inside}
+            {status.edges.toLocaleString()} edges{status.truncated ? ' (limit reached)' : ''}<br>
+          {/if}
           {#if status.discrete}
             {status.type?.name ?? 'Discrete'}
           {:else if status.proof}
@@ -144,9 +147,27 @@
           {/if}
         </div>
       {/if}
+      {#if inside && status}
+        {#if status.discrete}
+          <div class="hint">Drag to look, scroll or WASD to fly, R to go back to the start</div>
+        {:else}
+          <div class="missing">
+            {status.proof ? 'This group isn’t discrete, so it has no quotient to go inside.' : 'The inside view needs a finished Dirichlet domain.'}
+          </div>
+        {/if}
+      {/if}
     </Renderer>
   </div>
   <div class="sidebar">
+    <div class="sidebar-row">
+      <label class="field">
+        View
+        <select value={inside ? 'inside' : 'ball'} onchange={e => { inside = e.currentTarget.value === 'inside'; e.currentTarget.blur() }}>
+          <option value="ball">Ball</option>
+          <option value="inside">Inside the quotient</option>
+        </select>
+      </label>
+    </div>
     <div class="sidebar-row">
       Depth<StepperInput bind:value={depth} min={MIN_DEPTH} max={MAX_DEPTH} />
     </div>
@@ -331,6 +352,27 @@ main {
   @media screen and (max-width: 600px) {
     font-size: 11px;
   }
+}
+
+.hint {
+  position: absolute;
+  bottom: 10px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  pointer-events: none;
+  font-size: 12px;
+  opacity: 0.85;
+  -webkit-text-stroke: 3px var(--ui-background);
+  paint-order: stroke fill;
+}
+
+.missing {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  pointer-events: none;
 }
 
 .status summary {

@@ -20,6 +20,7 @@ export class OrbitCamera {
   up = vec3(1, 0, 0)
   // Distance from the surface of the ball.
   height = 2
+  enabled = true
 
   #element: HTMLElement
   #onchange: () => void
@@ -84,6 +85,7 @@ export class OrbitCamera {
   }
 
   #down = (e: PointerEvent) => {
+    if (!this.enabled) return
     this.#element.setPointerCapture(e.pointerId)
     this.#pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
     this.#velocity = { x: 0, y: 0 }
@@ -118,6 +120,7 @@ export class OrbitCamera {
   }
 
   #wheel = (e: WheelEvent) => {
+    if (!this.enabled) return
     e.preventDefault()
     // Lines, for mice that report them, are about 16 pixels.
     const pixels = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 * e.deltaY : e.deltaY

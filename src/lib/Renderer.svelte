@@ -13,6 +13,8 @@
     // Shown only if one is found.
     showDomain: boolean
     animateIso?: CMat
+    // Whether to show the quotient from inside, instead of the ball.
+    inside?: boolean
     onstatus?: (status: Status) => void
     // Laid over the picture.
     children?: Snippet
@@ -34,13 +36,14 @@
   import { type CMat } from './math/math'
   import { getTheme } from '../style/themes/themes.svelte'
 
-  let { depth, gens, rawColors, letterColors, limitSetColor, limitSetVisibility, showDomain, animateIso, onstatus, children }: RendererProps = $props()
+  let { depth, gens, rawColors, letterColors, limitSetColor, limitSetVisibility, showDomain, animateIso, inside = false, onstatus, children }: RendererProps = $props()
 
   let canvas: HTMLCanvasElement
   let renderer: Renderer | undefined = $state.raw()
   let error: string | undefined = $state()
 
   $effect(() => renderer?.setGroup(gens, depth))
+  $effect(() => renderer?.setInside(inside))
 
   $effect(() => {
     const theme = getTheme()
@@ -103,7 +106,7 @@
 </script>
 
 <div class="tree">
-  <canvas bind:this={canvas}></canvas>
+  <canvas bind:this={canvas} tabindex="-1"></canvas>
   {@render children?.()}
   {#if error}
     <p>{error}</p>
@@ -123,6 +126,7 @@
     width: 100%;
     height: 100%;
     touch-action: none;
+    outline: none;
   }
 
   p {
