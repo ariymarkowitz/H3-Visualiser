@@ -17,6 +17,7 @@ pub mod hyperboloid;
 pub mod inside;
 pub mod math;
 pub mod openings;
+pub mod pinch;
 pub mod ruler;
 pub mod signs;
 pub mod sky;
@@ -53,6 +54,8 @@ struct State {
     /// A line with the rough type of the group, then a line with the label and value of
     /// each detail, with a tab between. Empty if the type isn't known.
     class: String,
+    /// The groups on the way to one with more cusps, as the numbers of each in the order of the input.
+    path: Vec<f64>,
 }
 
 /// What can be seen from inside the quotient, for each picture. This is used on the main thread, with the scene
@@ -158,6 +161,8 @@ getters! {
     cut_count: usize = |s| s.domain.cuts.len();
     faces_ptr: *const [f64; 18] = |s| s.faces.as_ptr();
     faces_len: usize = |s| s.faces.len();
+    path_ptr: *const f64 = |s| s.path.as_ptr();
+    path_len: usize = |s| s.path.len();
     base_ptr: *const f32 = |s| s.domain.base.as_ptr();
     domain_complete: bool = |s| s.domain.complete;
     // 0 if there is none.
@@ -230,6 +235,15 @@ pub extern "C" fn build_domain(count: usize, inside: bool) {
             s.faces = s.domain.faces.iter().map(pack).collect();
         }
         s.inside = if inside { Inside::build(&s.domain, &input) } else { Inside::default() };
+    })
+}
+
+/// Finds the way to pinch the tubes of the quotient down to cusps. The path is empty if there are none.
+#[no_mangle]
+pub extern "C" fn build_path(count: usize) {
+    with(|s| {
+        let path = pinch::pinch(&matrices(s, count));
+        s.path = path.iter().flatten().flat_map(|m| m.0).flat_map(|z| [z.re, z.im]).collect();
     })
 }
 

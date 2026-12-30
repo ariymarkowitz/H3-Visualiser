@@ -25,7 +25,13 @@ export type DomainRequest = {
   inside: boolean
 }
 
-export type Request = TreeRequest | MoveRequest | DomainRequest
+// Finds a way to pinch the tubes of the quotient down to cusps.
+export type PinchRequest = {
+  kind: 'pinch'
+  matrices: Float64Array
+}
+
+export type Request = TreeRequest | MoveRequest | DomainRequest | PinchRequest
 
 // The buffers hold GPU data; see wasm/src/tree.rs and wasm/src/domain.rs.
 export interface TreeResult {
@@ -47,7 +53,16 @@ export type MoveResult = Omit<TreeResult, 'kind' | 'edges'> & {
   edges: ArrayBuffer | undefined
 }
 
-export type Result = TreeResult | MoveResult | DomainResult
+export interface PinchResult {
+  kind: 'pinch'
+  // What it is for.
+  matrices: Float64Array
+  // What to change the matrices to at each step, starting with those of the request. Empty if there is
+  // nothing to pinch.
+  path: Float64Array
+}
+
+export type Result = TreeResult | MoveResult | DomainResult | PinchResult
 
 // What is needed to draw the quotient from inside. The buffers hold GPU data, except for the last few; see
 // wasm/src/inside.rs.
@@ -117,6 +132,11 @@ export interface DomainResult {
 
 export function packMatrices(gens: CMat[]): Float64Array {
   return Float64Array.from(gens.flatMap(m => m.flatMap(z => [z.re, z.im])))
+}
+
+export function unpackMatrices(data: Float64Array): CMat[] {
+  return Array.from({ length: data.length / 8 }, (_, k) =>
+    Array.from({ length: 4 }, (_, i) => ({ re: data[8 * k + 2 * i], im: data[8 * k + 2 * i + 1] })) as CMat)
 }
 
 // Runs requests in a worker, one at a time. A request made while another is

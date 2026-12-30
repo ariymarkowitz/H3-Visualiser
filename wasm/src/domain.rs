@@ -77,7 +77,7 @@ pub(crate) struct Element {
     pub m: M,
     /// A bound on the error in m.
     pub err: f64,
-    word: Word,
+    pub word: Word,
     cosh: f64,
     /// The half-space nearer to o is n·x <= off, in the Klein model.
     pub n: V3,
@@ -142,6 +142,7 @@ pub(crate) fn act_klein(m: &M, x: V3) -> V3 {
     [2.0 * q.re / t, -2.0 * q.im / t, (p.re - s.re) / t]
 }
 
+#[derive(Default)]
 pub(crate) struct Polyhedron {
     pub faces: Vec<Face>,
 }
@@ -402,6 +403,32 @@ impl Polyhedron {
         Edges::Fit
     }
 
+    /// The words from going around each edge until that is the identity.
+    pub fn edge_words(&self, active: &[Element]) -> Vec<Word> {
+        let mut out = vec![];
+        for f in &self.faces {
+            let Some(first) = &f.element else { continue };
+            for (i, &a) in f.polygon.iter().enumerate() {
+                let Some((start, end)) = clip_to_ball(a, f.polygon[(i + 1) % f.polygon.len()]) else { continue };
+                let (mut x, mut m, mut word, mut cross) = (lerp(start, end, 0.5), M::ID, Word::default(), first);
+                for _ in 0..MAX_CYCLE {
+                    m = m.mul(&cross.m);
+                    word = word.concat(&cross.word);
+                    if m.is_identity(1e-5) {
+                        out.push(word);
+                        break;
+                    }
+                    let back = cross.m.inv();
+                    x = act_klein(&back, x);
+                    let others = active.iter().filter(|e| !e.m.same(&back, 1e-6));
+                    let Some(next) = others.min_by(|a, b| (dot(a.n, x) - a.off).abs().total_cmp(&(dot(b.n, x) - b.off).abs())) else { break };
+                    cross = next;
+                }
+            }
+        }
+        out
+    }
+
     /// Cuts the outlines of the faces, inside the ball, into short pieces.
     fn outline(&self) -> Vec<Rim> {
         const EDGE_PIECES: usize = 20;
@@ -627,6 +654,9 @@ pub struct Domain {
     pub surfaces: Surfaces,
     /// What takes the outside of each face into the domain, and its word.
     elements: Vec<(M, Word)>,
+    /// The domain itself, if it is complete, and the elements of its faces.
+    pub(crate) poly: Polyhedron,
+    pub(crate) active: Vec<Element>,
     /// The faces, with how they are glued together. Some of the elements can be left out.
     pub faces: Vec<GluedFace>,
 }
@@ -1062,7 +1092,7 @@ impl Domain {
         self.openings.iter().filter(|o| o.unfinished[0] > 0.0).count()
     }
 
-    fn search(input: &[M]) -> Domain {
+    pub(crate) fn search(input: &[M]) -> Domain {
         let given: Vec<_> = symmetric_generators(input).iter().map(|g| (Approx::rounded(g.m), Word::letter(g.label as u8))).collect();
         let (gens, before) = shorten(&given);
         // If the entries are huge, the determinant is only rounding error, and the
@@ -1225,6 +1255,8 @@ impl Domain {
             openings: surfaces.openings(),
             surfaces,
             elements: active.iter().map(|e| (e.m.inv(), e.word.clone())).collect(),
+            poly,
+            active,
             faces: vec![],
             letters: vec![],
             proof: None,

@@ -1,6 +1,6 @@
 //! Checks on the app's example groups, whose limit sets are known.
 
-use h3_core::{discrete::{find_proof_in_words, product, Proof}, domain::*, guess::{degenerate_ends, has_degenerate_end, Guess}, hyperboloid::lorentz, inside::Inside, math::*, tree::Tree, walk::{limits, Limits}};
+use h3_core::{discrete::{find_proof_in_words, product, Proof}, domain::*, guess::{degenerate_ends, has_degenerate_end, Guess}, hyperboloid::lorentz, inside::Inside, math::*, pinch::pinch, tree::Tree, walk::{limits, Limits}};
 use std::{f64::consts::PI, time::Instant};
 
 fn m(e: [(f64, f64); 4]) -> M {
@@ -1393,4 +1393,66 @@ fn cuts_are_not_rounding_error() {
     let least = all.iter().copied().fold(1.0, f32::min);
     println!("nearest cut of {} groups near the edge: {least}", all.len());
     assert!(all.len() > 10 && least > 0.1);
+}
+
+/// Pinching ends at a group with as many cusps as there can be, and it has a domain nearly all the way.
+#[test]
+fn pinching() {
+    let cusps = |d: &Domain| -> usize {
+        let details = &d.class.as_ref().unwrap().details;
+        details.iter().find(|x| x.0 == "Cusps").map_or(0, |x| x.1.parse().unwrap_or(0))
+    };
+    let mut seed = 5;
+    let turn = |n: f64| m([((PI / n).cos(), (PI / n).sin()), r(0.), r(0.), ((PI / n).cos(), -(PI / n).sin())]);
+    // This pairs circles of radius 1 at 3 ± 2i, which fit between the sides of a sector for either.
+    let lox = m([(3., 2.), r(-14.), r(1.), (-3., 2.)]);
+    let one = m([r(1.5), r(0.5), r(1.), r(1.)]);
+    // With the cusps before and after, or the same if there is nothing to pinch.
+    let cases: Vec<(&str, Vec<M>, usize, usize)> = vec![
+        ("schottky", schottky().to_vec(), 0, 3),
+        ("schottky, real", vec![m([r(2.), r(3.), r(1.), r(2.)]), m([r(5.), r(24.), r(1.), r(5.)])], 0, 3),
+        ("schottky, scrambled", scramble(&schottky(), 6, &mut seed).to_vec(), 0, 3),
+        ("schottky, scaled", schottky().map(|g| M(g.0.map(|z| z * c(0.7, 1.1)))).to_vec(), 0, 3),
+        ("sanov", sanov().to_vec(), 3, 3),
+        ("torus", torus().to_vec(), 1, 3),
+        ("two cusps", vec![m([r(1.), r(3.), r(0.), r(1.)]), m([r(1.), r(0.), r(3.), r(1.)])], 2, 3),
+        ("quasifuchsian", grandma(c(1.87, 0.1), c(1.87, -0.1)).to_vec(), 1, 3),
+        ("quasifuchsian 2", grandma(c(2.2, 0.0), c(2.4, 0.3)).to_vec(), 1, 3),
+        ("cusped", grandma(c(2., 0.), c(2.2, 0.3)).to_vec(), 2, 3),
+        ("gasket", gasket().to_vec(), 3, 3),
+        ("figure eight", figure_eight().to_vec(), 1, 1),
+        ("modular", modular().to_vec(), 1, 1),
+        ("torsion + cusp", torsion_and_cusp().to_vec(), 1, 1),
+        ("half turn", vec![turn(2.0), lox], 0, 2),
+        ("order 3", vec![turn(3.0), lox], 0, 2),
+        ("parabolic", parabolic().to_vec(), 0, 0),
+    ];
+    std::thread::scope(|s| {
+        for (name, g, from, to) in &cases {
+            s.spawn(move || {
+                let before = Domain::build(g);
+                assert!(before.complete && cusps(&before) == *from, "{name} starts with {} cusps", cusps(&before));
+                let path = pinch(g);
+                if from == to {
+                    assert!(path.is_empty(), "{name} has nothing to pinch");
+                    return;
+                }
+                assert!(!path.is_empty(), "{name} can't be pinched");
+                assert!(path[0].iter().zip(g).all(|(a, b)| a.0 == b.0), "{name} starts somewhere else");
+                let end = Domain::build(path.last().unwrap());
+                assert!(end.complete && cusps(&end) == *to, "{name} ends with {} cusps", cusps(&end));
+                let most = path.windows(2).flat_map(|w| w[0].iter().zip(&w[1]).map(|(a, b)| a.distance(b)).collect::<Vec<_>>()).fold(0.0, f64::max);
+                assert!(most < 0.1, "{name} jumps by {most}");
+                let missing = path.iter().skip(1).step_by(7).filter(|g| !Domain::build(g).complete).count();
+                assert!(missing <= 2, "{name} has no domain {missing} times");
+            });
+        }
+    });
+    // One generator, with or without another that does nothing.
+    for g in [vec![one], vec![one, M::ID], vec![M::ID, one], vec![one, one.inv()]] {
+        let path = pinch(&g);
+        let end = path.last().unwrap();
+        assert!(end.iter().all(|m| m.disc().norm_sq() < 1e-24));
+        assert_eq!(Domain::build(end).class.unwrap().details[0].1, "ℤ, parabolic");
+    }
 }

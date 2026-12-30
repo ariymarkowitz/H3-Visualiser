@@ -19,6 +19,11 @@ function run(core: Core, request: Request): Result {
   const count = request.matrices.length / 8
   const start = performance.now()
 
+  if (request.kind === 'pinch') {
+    core.build_path(count)
+    return { kind: 'pinch', matrices: request.matrices, path: new Float64Array(read(core.path_ptr(), 8 * core.path_len())) }
+  }
+
   if (request.kind !== 'domain') {
     let moved = 0
     if (request.kind === 'tree') core.build_tree(count, request.depth, request.minSize, request.maxVertices)
@@ -68,8 +73,13 @@ function run(core: Core, request: Request): Result {
   }
 }
 
+function buffers(result: Result): ArrayBuffer[] {
+  if (result.kind === 'pinch') return [result.path.buffer as ArrayBuffer]
+  if (result.kind !== 'domain') return [result.vertices, ...(result.edges ? [result.edges] : [])]
+  return [result.steps, result.words, result.cancellations, result.grid, result.points, result.letters, result.outline, result.openings, result.cuts, result.faces, ...Object.values(result.inside ?? {})]
+}
+
 self.onmessage = async ({ data }: MessageEvent<Request>) => {
   const result = run(await core, data)
-  const buffers = result.kind !== 'domain' ? [result.vertices, ...(result.edges ? [result.edges] : [])] : [result.steps, result.words, result.cancellations, result.grid, result.points, result.letters, result.outline, result.openings, result.cuts, result.faces, ...Object.values(result.inside ?? {})]
-  self.postMessage(result, { transfer: buffers })
+  self.postMessage(result, { transfer: buffers(result) })
 }

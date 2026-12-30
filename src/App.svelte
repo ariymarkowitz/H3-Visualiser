@@ -10,6 +10,7 @@
   import { MAX_DEPTH, MIN_DEPTH, parseInitialState, serializeState } from './lib/urlState'
   import { examples, matchesExample } from './lib/examples'
   import { shareView, type View } from './lib/debug'
+  import { usePinch } from './lib/pinch.svelte'
 
   let themeInput: string = $state(themes[0].name)
   $effect(() => setThemeByName(themeInput))
@@ -102,6 +103,8 @@
   function toggleAnimate(i: number) {
     animateIdx = animateIdx === i ? undefined : i
   }
+
+  const pinch = usePinch(() => gens, next => activeIdx.forEach((i, k) => matrices[i] = next[k]))
 
   let exampleName = $derived(examples.find(ex => matchesExample(ex, { matrices, showIso }))?.name ?? '')
 
@@ -206,6 +209,14 @@
           <option>{example.name}</option>
         {/each}
       </select>
+    </div>
+    <div class="sidebar-row">
+      <button
+        onclick={() => { animateIdx = undefined; pinch.toggle() }}
+        disabled={!status?.discrete && pinch.label === 'Pinch tubes to cusps' || pinch.nothing}
+      >
+        {pinch.label}
+      </button>
     </div>
     <div class="view-toggle" role="group" aria-label="View">
       <button aria-pressed={!inside} onclick={() => inside = false}>Ball</button>
