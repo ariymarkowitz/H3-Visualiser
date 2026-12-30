@@ -485,10 +485,19 @@ fn look(offset: vec2f) -> vec3f {
         // It is known to be in the domain, which is too narrow in a cusp to check it again like this.
         coth = 1e3;
       }
-      unfinished = (passes || hit < 0 || rim > 0.0) && isUnfinished(normalize(v), coth);
-      if (unfinished && passes) {
-        end = at;
-        far = true;
+      if (passes || hit < 0 || rim > 0.0) {
+        // A ray that is on the finished side of a cusp there can still go across to the other side without
+        // leaving the domain, so then it is checked again where it ends.
+        for (var k = 0; k < 2; k++) {
+          unfinished = isUnfinished(normalize(v), coth);
+          if (unfinished || !passes || beyond || hit >= 0) {
+            far = unfinished && passes && k == 0;
+            break;
+          }
+          v = sky.xyz;
+          coth = 1e3;
+        }
+        if (far) { end = at; }
       }
       if (unfinished) { rim = 0.0; }
     }
@@ -612,7 +621,10 @@ fn look(offset: vec2f) -> vec3f {
       paint = mix(paint, mix(inside.foreground, vec3f(0.5), 0.3), line);
       // A ray that only just gets past a face goes very far first, and would be a speck of fog. So this
       // isn't much further than the middle of this copy of the domain is.
-      let away = min(travelled, max(travelled - log(sky.w), 0.0) + 3.0);
+      // Where the sky is too narrow to see, it is as far away as where the walls beside it seem to meet, so
+      // that it matches the rays that go through those.
+      let meet = 0.5 * (1.0 - detail) * max(-log(across * sky.w), 0.0);
+      let away = min(travelled + meet, max(travelled - log(sky.w), 0.0) + 3.0);
       return color + through * mix(inside.background, paint, clearness(away, through, faint));
     }
 
