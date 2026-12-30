@@ -569,6 +569,19 @@ fn word_errors_are_bounded() {
     assert!(checked > 3000);
 }
 
+/// A group too close to the edge of the discrete groups to settle should look like the
+/// finite ones just inside it. So it needs all the faces that they have.
+#[test]
+fn unfinished_domains_match_their_neighbours() {
+    let g = |x: f64, y: f64| [m([r(1.), r(1.), r(0.), r(1.)]), m([r(1.), r(0.), (x, y), r(1.)])];
+    for (finite, unfinished, y) in [(1.93012171, 1.9301217, 0.8), (2.3755468441, 2.3755468437, 0.58), (1.5713262107, 1.5713262103, 1.06)] {
+        let [a, b] = [finite, unfinished].map(|x| Domain::build(&g(x, y)));
+        println!("neighbours: {} and {} faces, leaving {:.2}% and {:.2}%", a.face_count, b.face_count, left_over(&a), left_over(&b));
+        assert!(a.complete && !b.complete && b.guess.is_some());
+        assert!((left_over(&a) - left_over(&b)).abs() < 0.05);
+    }
+}
+
 /// Dragging an entry across the edge of the discrete groups. Close to it on the other side
 /// the groups should be proved not discrete, not left as unknown.
 #[test]

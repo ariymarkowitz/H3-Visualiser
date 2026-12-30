@@ -445,8 +445,8 @@ export class Renderer {
 
   #setDomain(result: DomainResult) {
     this.#domain = result
-    // The approximate domains have the most faces, so are the slowest to draw with.
-    if (!result.complete && !result.proof) this.#scale = MIN_SCALE
+    // If it is too far wrong to guess the kind of group, it can be very slow to draw with.
+    if (!result.complete && !result.proof && !result.guess) this.#scale = MIN_SCALE
     for (const b of this.#domainBuffers) b.destroy()
     // A binding can't be empty, so there is room for at least one of each.
     this.#domainBuffers = [result.steps, result.points, result.words, result.cancellations, result.grid, result.letters, result.outline].map(data => {
@@ -646,7 +646,8 @@ export class Renderer {
     // One or two limit points would be easy to miss at the usual width.
     l[29] = pointCount <= 2 ? 3 : 1
     u[30] = domain.full ? 1 : 0
-    u[31] = domain.complete ? 96 : 24
+    // Groups that look infinite are drawn just like the finite ones close to them.
+    u[31] = domain.complete || domain.guess ? 96 : 24
     this.#device.queue.writeBuffer(buffer, 0, l)
     return toDomain
   }

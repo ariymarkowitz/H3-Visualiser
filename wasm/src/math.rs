@@ -175,6 +175,12 @@ impl M {
         plus <= eps || minus <= eps
     }
 
+    /// The Frobenius norm of the difference, whichever sign makes it smaller.
+    pub fn distance(&self, o: &M) -> f64 {
+        let sum = |f: fn(C, C) -> C| (0..4).map(|i| f(self.0[i], o.0[i]).norm_sq()).sum::<f64>();
+        sum(|a, b| a - b).min(sum(|a, b| a + b)).sqrt()
+    }
+
     pub fn is_identity(&self, eps: f64) -> bool {
         self.same(&M::ID, eps)
     }
