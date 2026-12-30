@@ -786,13 +786,42 @@ export class InsideView {
         this.#enter()
       }
       const near = (wall: Point) => Math.asinh(product(wall, place)) + WALL_GAP
-      const wall = this.#walls.find(w => near(w) > 1e-6)
-      const far = Math.acosh(Math.max(place[3], 1)) + WALL_GAP - this.#reach
-      if (wall) push(v => product(wall, v), -near(wall))
-      else if (far > 1e-6 && this.#isUnfinished(place)) push(v => v[3], -far)
+      const past = this.#walls.find(w => product(w, place) > 0)
+      if (past) {
+        push(v => product(past, v), -near(past))
+        continue
+      }
+      // How far it is to a point, less than the gap.
+      const short = (p: Point) => WALL_GAP - Math.acosh(Math.max(-product(p, place), 1))
+      const closest = this.#walls.flatMap(w => (near(w) > 1e-6 ? this.#nearestOn(w, place) ?? [] : [])).find(p => short(p) > 1e-6)
+      const depth = Math.acosh(Math.max(place[3], 1))
+      const far = depth + WALL_GAP - this.#reach
+      if (closest) push(v => product(closest, v), -short(closest))
+      else if (far > 1e-6 && this.#isUnfinished(place) && (depth > this.#reach || !this.#isHidden(place))) push(v => v[3], -far)
       else return true
     }
     return false
+  }
+
+  // The nearest point to this one of the part of a wall that is in the domain. The rest of its plane is
+  // behind the faces. Returns undefined if that is a corner, which is further away.
+  #nearestOn(wall: Point, place: Point): [Point] | undefined {
+    const unit = (p: Point) => times(p, 1 / Math.sqrt(-product(p, p)))
+    const foot = unit(plus(place, wall, -product(place, wall)))
+    const face = furthest(this.#faces, foot)
+    if (!face) return [foot]
+    // It is where the wall meets that face.
+    const cosine = product(wall, face.normal)
+    if (1 - cosine * cosine < 1e-9) return undefined
+    const across = times(plus(face.normal, wall, -cosine), 1 / Math.sqrt(1 - cosine * cosine))
+    const point = unit(plus(foot, across, -product(foot, across)))
+    return this.#faces.some(f => product(f.normal, point) > 1e-6) ? undefined : [point]
+  }
+
+  // Whether there is a face between this point and the furthest it could go from the middle that way.
+  #isHidden(place: Point): boolean {
+    const scale = Math.sinh(this.#reach) / Math.hypot(place[0], place[1], place[2])
+    return !!furthest(this.#faces, [...times(place.slice(0, 3), scale), Math.cosh(this.#reach)])
   }
 
   // Whether a point is towards an unfinished opening from the middle. This matches inside.wgsl.
