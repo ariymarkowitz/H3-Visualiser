@@ -87,9 +87,8 @@ struct Piece {
   behind: vec4f,
   // The last entry is the radius.
   color: vec4f,
-  // Where it ends each way, as tanh of the distance from P, and then cosh of how close it gets to the
-  // middle of the domain, and how far.
-  ends: vec4f,
+  // Where it ends each way, as tanh of the distance from P.
+  ends: vec2f,
 }
 
 @group(0) @binding(0) var<uniform> inside: Inside;
@@ -789,10 +788,7 @@ fn look(offset: vec2f) -> vec3f {
     // The loops, the axes and the vertex, which are solid.
     var solid = vec3f(0.0);
     var facing = -1.0;
-    // How near and far from the middle this piece of the ray gets.
-    let reached = 1.001 * nearest * cosh(min(max(abs(begin), abs(end)), 40.0));
-    let closest = 0.999 * nearest * cosh(clamp(0.0, begin, end));
-    // Distances along it as tanh.
+    // Distances along this piece of the ray as tanh.
     let start = tanh(begin);
     var u = tanh(min(end, 40.0));
     // How far from the frame it could meet one of those.
@@ -805,8 +801,7 @@ fn look(offset: vec2f) -> vec3f {
       let away = f32(entry >> 16u);
       // The rest are even further.
       if (away > furthestPiece) { break; }
-      let reach = pieces[i].ends;
-      if (reach.z > reached || reach.w < closest) { continue; }
+      let ends = pieces[i].ends;
       let color = pieces[i].color;
       let radius = color.w;
       let to = pieces[i].ahead;
@@ -826,7 +821,7 @@ fn look(offset: vec2f) -> vec3f {
       if (at <= start || at >= u) { continue; }
       let c = z * e + f;
       let along = (c.y - c.x) / (c.y + c.x);
-      if (along < reach.x || along > reach.y) { continue; }
+      if (along < ends.x || along > ends.y) { continue; }
       u = at;
       solid = color.rgb;
       // How directly the ray meets the tube.

@@ -70,26 +70,15 @@ interface ColoredPiece extends Piece {
   color: RGB
 }
 
-// cosh of how close a piece gets to the middle, and of how far.
-function extent({ p, d, low: from, high: to, radius }: Piece): [number, number] {
-  const [low, high] = [Math.atanh(Math.max(from, -1)), Math.atanh(Math.min(to, 1))]
-  const distance = (t: number) => Math.acosh(Math.max(p[3] * Math.cosh(t) + d[3] * Math.sinh(t), 1))
-  const nearest = Math.max(low, Math.min(high, Math.atanh(-d[3] / p[3])))
-  // It can go on forever, but the GPU can't use that.
-  const furthest = Math.min(Math.max(distance(Math.max(low, -40)), distance(Math.min(high, 40))), 40)
-  return [Math.cosh(Math.max(0, distance(nearest) - radius)), Math.cosh(furthest + radius)]
-}
-
 // The axes of the rotations that glue the faces.
 function axes(lines: Line[]): ColoredPiece[] {
   return lines.filter(l => l.axis && l.high - l.low >= 1e-3)
     .map(({ p, d, low, high }) => ({ p, d, low: low - 0.01, high: high + 0.01, radius: AXIS_RADIUS, color: AXIS_COLOR }))
 }
 
-// Matches Piece in inside.wgsl.
-function pieceData(piece: ColoredPiece): number[] {
-  const { p, d, low, high, radius, color } = piece
-  return [...toPair(plus(p, d, 1)), ...toPair(plus(p, d, -1)), ...color, radius, low, high, ...extent(piece)]
+// Matches Piece in inside.wgsl, with the space at its end.
+function pieceData({ p, d, low, high, radius, color }: ColoredPiece): number[] {
+  return [...toPair(plus(p, d, 1)), ...toPair(plus(p, d, -1)), ...color, radius, low, high, 0, 0]
 }
 
 // What the frame of a face needs to know about a cusp the face leads into, starting with the length.
