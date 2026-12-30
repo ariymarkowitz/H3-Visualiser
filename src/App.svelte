@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { makedet1, mIsSingular, type CMat, type Complex } from './lib/math/math'
   import MatrixInput from './lib/ui/MatrixInput.svelte'
   import PlaneInput from './lib/ui/PlaneInput.svelte'
@@ -8,6 +9,7 @@
   import type { DomainStyle, LimitSetColor, LimitSetVisibility, Status } from './lib/gpu/renderer'
   import { MAX_DEPTH, MIN_DEPTH, parseInitialState, serializeState } from './lib/urlState'
   import { examples, matchesExample } from './lib/examples'
+  import { shareView, type View } from './lib/debug'
 
   let themeInput: string = $state(themes[0].name)
   $effect(() => setThemeByName(themeInput))
@@ -109,11 +111,26 @@
     const result = makedet1(matrices[id], elt)
     if (result) matrices[id][elt] = result
   }
+
+  let picture: Renderer
+  if (import.meta.env.DEV) {
+    $effect(() => {
+      const read = () => ({
+        settings: { matrices, showIso, depth, limitSetColor, limitSetVisibility, domainStyle, inside, theme: themeInput, animateIdx, status },
+        place: picture.getPlace(),
+      })
+      const load = (settings: View['settings']) => {
+        ({ matrices, showIso, depth, limitSetColor, limitSetVisibility, domainStyle, inside, theme: themeInput, animateIdx } = settings as ReturnType<typeof read>['settings'])
+      }
+      return untrack(() => shareView(read, load, place => picture.setPlace(place)))
+    })
+  }
 </script>
 
 <main>
   <div class="render-container">
     <Renderer
+      bind:this={picture}
       {gens} {rawColors} {letterColors} {depth} {limitSetColor} {limitSetVisibility} {domainStyle} {animateIso} {inside}
       onstatus={s => status = s}
     >

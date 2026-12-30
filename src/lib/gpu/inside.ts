@@ -186,6 +186,22 @@ export class InsideView {
     window.addEventListener('blur', () => this.#keys.clear(), options)
   }
 
+  // Where the camera is: the columns are unit tangents to the right, up and back, and its place.
+  get pose(): Matrix {
+    return this.#pose
+  }
+
+  set pose(pose: Matrix) {
+    this.#pose = pose
+    this.#velocity = [0, 0, 0]
+    this.#enter()
+  }
+
+  // The part of the full resolution it draws at while moving, and the time that takes (ms).
+  get speed() {
+    return { scale: this.#scale, time: this.#time }
+  }
+
   invalidate() {
     this.#dirty = true
   }

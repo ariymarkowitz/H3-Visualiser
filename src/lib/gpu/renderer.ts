@@ -38,6 +38,13 @@ export interface Look {
   domainStyle: DomainStyle
 }
 
+// The camera around the ball, and the one inside the quotient.
+export interface Place {
+  ball: { forward: Vec3; up: Vec3; height: number }
+  inside: number[]
+  insideSpeed: { scale: number; time: number }
+}
+
 export interface Status {
   edges: number
   truncated: boolean
@@ -450,6 +457,18 @@ export class Renderer {
       frame: this.#bind(this.#axisPipeline, 0, { 0: this.#frameUniform }),
       axes: this.#bind(this.#axisPipeline, 1, { 0: this.#axesUniform }),
     }
+  }
+
+  // Where the cameras are, for debugging.
+  get place(): Place {
+    const { forward, up, height } = this.camera
+    return { ball: { forward, up, height }, inside: this.#inside.pose, insideSpeed: this.#inside.speed }
+  }
+
+  set place({ ball, inside }: Place) {
+    Object.assign(this.camera, ball)
+    this.#inside.pose = inside
+    this.invalidate()
   }
 
   // Shows the quotient by the group from inside, instead of the ball.

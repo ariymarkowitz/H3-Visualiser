@@ -32,7 +32,7 @@
 
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Renderer } from './gpu/renderer'
+  import { Renderer, type Place } from './gpu/renderer'
   import { type CMat } from './math/math'
   import { getTheme } from '../style/themes/themes.svelte'
 
@@ -41,6 +41,11 @@
   let canvas: HTMLCanvasElement
   let renderer: Renderer | undefined = $state.raw()
   let error: string | undefined = $state()
+
+  export const getPlace = () => renderer?.place
+  export const setPlace = (place: Place) => {
+    if (renderer) renderer.place = place
+  }
 
   $effect(() => renderer?.setGroup(gens, depth))
   $effect(() => renderer?.setInside(inside))
