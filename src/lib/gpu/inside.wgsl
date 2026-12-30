@@ -158,7 +158,7 @@ fn look(offset: vec2f) -> vec3f {
     let a = -dot(P, inside.vertex);
     let b = -dot(D, inside.vertex);
     let square = a * a * b * b - (b * b + ball) * (a * a - ball);
-    if (square > 0.0 && a * a > ball && inside.loopCount > 0u) {
+    if (square > 0.0 && a * a > ball) {
       let at = (-a * b - sqrt(square)) / (b * b + ball);
       if (at > 0.0 && at < u) {
         u = at;

@@ -631,7 +631,7 @@ export class Renderer {
       this.#device.queue.writeBuffer(this.#treeBuffers!.vertices, 0, result.vertices)
     } else {
       this.#treeBindings = undefined
-      if (edges > 0) this.#uploadTree(result.vertices, result.edges, edges, vertices)
+      this.#uploadTree(result.vertices, result.edges, edges, vertices)
     }
     this.#reportStatus()
     if (final) this.#edgesRough = true
@@ -655,11 +655,12 @@ export class Renderer {
     this.#device.queue.writeBuffer(buffers.edges, 0, edgeData)
 
     const frame = { buffer: this.#frameUniform }
-    // Bound at their used size, which the shader reads as the array length.
+    // Bound at their used size, which the shader reads as the array length. A binding can't be
+    // empty, so if there is only the vertex in the middle, there is still room for an edge.
     const usedVertices = { buffer: buffers.vertices, size: 16 * vertices }
-    const usedEdges = { buffer: buffers.edges, size: 8 * edges }
+    const usedEdges = { buffer: buffers.edges, size: 8 * Math.max(edges, 1) }
     const nodes = { buffer: buffers.nodes }
-    const room = 4 * roomFor(edges)
+    const room = 4 * roomFor(Math.max(edges, 1))
     this.#treeBindings = {
       cull: this.#device.createBindGroup({
         layout: this.#cullLayout,
@@ -1076,10 +1077,12 @@ export class Renderer {
       }
       pass.setBindGroup(0, tree.cull)
       pass.setBindGroup(1, targets.cover.use)
-      pass.setPipeline(this.#cullEdges)
-      pass.dispatchWorkgroups(Math.ceil(edges / 64))
+      if (edges > 0) {
+        pass.setPipeline(this.#cullEdges)
+        pass.dispatchWorkgroups(Math.ceil(edges / 64))
+      }
       pass.setPipeline(this.#cullNodes)
-      pass.dispatchWorkgroups(Math.ceil((this.#tree.vertices * edges) / all / 64))
+      pass.dispatchWorkgroups(Math.ceil((this.#tree.vertices * (all > 0 ? edges / all : 1)) / 64))
       pass.end()
     }
     let strips = 0
