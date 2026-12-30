@@ -115,14 +115,16 @@
           {#if status.discrete}
             {status.type?.name ?? 'Discrete'}
           {:else if status.proof}
-            Not discrete
+            Not discrete{#if limitSetVisibility !== 'none'}<br>
+            (this isn’t its true limit set){/if}
           {:else if status.imprecise}
             Matrix entries too large to tell<br>
             if the group is discrete
           {:else if status.guess}
             {guesses[status.guess]}
           {:else}
-            Unknown (may not be discrete)
+            Unknown (may not be discrete,<br>
+            and the picture may be wrong)
           {/if}
           {#if details.length > 0}
             <details bind:open={showDetails}>
