@@ -172,6 +172,99 @@ fn domains_close_up() {
     }
 }
 
+/// The first three letters of the product of the words of some steps, as the shader
+/// finds them, and whether they are sure to be right.
+fn first_letters(d: &Domain, picks: &[usize]) -> (Vec<u8>, bool) {
+    let letter = |word: u32, i: u32| (d.words[(word + i / 16) as usize] >> (2 * (i % 16))) as u8 & 3;
+    let word = |step: usize| d.steps[step].word;
+    // Step, start and end.
+    let mut pieces: Vec<(usize, u32, u32)> = vec![];
+    let mut frozen = false;
+    'steps: for &step in picks {
+        let next = word(step);
+        let (mut start, mut left) = (0, pieces.clone());
+        while start < next[2] {
+            let Some(last) = left.last_mut() else { break };
+            let before = word(last.0);
+            let gone = before[2] - last.2;
+            let most = (last.2 - last.1).min(next[2] - start);
+            let known = most.min((before[3] >> 16).saturating_sub(gone)).min((next[3] & 0xffff).saturating_sub(start));
+            let n = (0..known).take_while(|&k| letter(before[1], gone + k) == letter(next[0], start + k)).count() as u32;
+            if n == known && known < most {
+                frozen = true;
+                break 'steps;
+            }
+            start += n;
+            last.2 -= n;
+            if last.2 > last.1 {
+                break;
+            }
+            left.pop();
+        }
+        if start < next[2] {
+            if left.len() == 24 { // MAX_PIECES
+                frozen = true;
+                break;
+            }
+            left.push((step, start, next[2]));
+        }
+        pieces = left;
+    }
+    let letters = pieces.iter().flat_map(|&(s, from, to)| (from..to.min(word(s)[3] & 0xffff)).take(3).map(move |i| letter(word(s)[0], i)));
+    (letters.take(3).collect(), !frozen)
+}
+
+/// The colors of long words, which mostly cancel.
+#[test]
+fn colors_of_long_words() {
+    let riley = |x: f64, y: f64| [m([r(1.), r(1.), r(0.), r(1.)]), m([r(1.), r(0.), (x, y), r(1.)])];
+    let groups = [
+        ("two parabolics", riley(1.51, -1.167)),
+        ("nearer the edge", riley(1.51, -1.16669)),
+        ("at the edge", riley(1.51, -1.16668928)),
+        ("fibre", fibre()),
+        ("golden", golden()),
+        ("gasket", gasket()),
+        ("figure eight", figure_eight()),
+    ];
+    for (name, g) in groups {
+        let d = Domain::build(&g);
+        let given = [g[0], g[0].inv(), g[1], g[1].inv()];
+        let plain: Vec<Option<Vec<u8>>> = d.steps.iter().map(|s| {
+            let [i, _, length, known] = s.word;
+            (length == known & 0xffff).then(|| (0..length).map(|k| (d.words[(i + k / 16) as usize] >> (2 * (k % 16))) as u8 & 3).collect())
+        }).collect();
+        // The words are right, where the errors in a product of so many aren't large.
+        for (step, word) in d.steps.iter().zip(&plain) {
+            let Some(word) = word.as_ref().filter(|w| w.len() <= 30) else { continue };
+            let product = word.iter().fold(M::ID, |m, &x| m.mul(&given[x as usize]));
+            let b = M([0, 1, 2, 3].map(|i| c(d.base[2 * i] as f64, d.base[2 * i + 1] as f64)));
+            let inverse = M([0, 1, 2, 3].map(|i| c(step.m[2 * i] as f64, step.m[2 * i + 1] as f64)));
+            let off = b.inv().mul(&product).mul(&b).mul(&inverse);
+            assert!(off.is_identity(1e-2), "{name}: a word of {} letters is wrong", word.len());
+        }
+        let (mut unsure, mut checked, mut blank) = (0, 0, 0);
+        let n = 5000;
+        for u in sphere(n) {
+            let picks = locate(&d, u, EPS).1;
+            let (letters, sure) = first_letters(&d, &picks);
+            unsure += !sure as usize;
+            blank += (letters.is_empty() && !picks.is_empty()) as usize;
+            if let Some(words) = picks.iter().map(|&i| plain[i].as_ref()).collect::<Option<Vec<_>>>() {
+                let mut product: Vec<u8> = vec![];
+                for &x in words.into_iter().flatten() {
+                    if product.last() == Some(&(x ^ 1)) { product.pop(); } else { product.push(x); }
+                }
+                checked += 1;
+                assert!(!sure || letters == product[..product.len().min(3)], "{name}: {letters:?} {:?}", &product[..3]);
+            }
+        }
+        let longest = d.steps.iter().map(|s| s.word[2]).max().unwrap();
+        println!("colors {name}: longest word {longest}, {} KB of words; of {n} points {checked} checked, {unsure} unsure, {blank} blank", d.words.len() / 256);
+        assert!(blank == 0 && unsure <= n / 1000, "{name}");
+    }
+}
+
 /// The distances drawn should be about right close to the edge, where the domain has many
 /// faces and the gaps in the limit set are small.
 #[test]

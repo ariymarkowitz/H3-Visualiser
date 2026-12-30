@@ -32,6 +32,8 @@ export interface DomainResult {
   kind: 'domain'
   time: number
   steps: ArrayBuffer
+  // The words of the steps.
+  words: ArrayBuffer
   points: ArrayBuffer
   // If the domain isn't complete, this is for a polyhedron containing it. Empty if
   // the group isn't discrete, or no good base point was found.

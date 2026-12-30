@@ -12,6 +12,7 @@ pub mod domain;
 pub mod guess;
 pub mod math;
 pub mod tree;
+pub mod word;
 
 use discrete::Proof;
 use domain::Domain;
@@ -66,6 +67,8 @@ getters! {
     steps_ptr: *const domain::Step = |s| s.domain.steps.as_ptr();
     step_count: usize = |s| s.domain.steps.len();
     face_count: usize = |s| s.domain.face_count;
+    words_ptr: *const u32 = |s| s.domain.words.as_ptr();
+    word_count: usize = |s| s.domain.words.len();
     points_ptr: *const [f32; 4] = |s| s.domain.points.as_ptr();
     point_count: usize = |s| s.domain.points.len();
     outline_ptr: *const domain::Rim = |s| s.domain.outline.as_ptr();

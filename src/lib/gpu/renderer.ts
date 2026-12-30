@@ -407,23 +407,25 @@ export class Renderer {
     if (!result.complete && !result.proof) this.#scale = MIN_SCALE
     for (const b of this.#domainBuffers) b.destroy()
     // A binding can't be empty, so there is room for at least one of each.
-    this.#domainBuffers = [result.steps, result.points, result.outline].map(data => {
+    this.#domainBuffers = [result.steps, result.points, result.words, result.outline].map(data => {
       const buffer = this.#storage(Math.max(data.byteLength, 64))
       this.#device.queue.writeBuffer(buffer, 0, data)
       return buffer
     })
-    const [steps, points, outline] = this.#domainBuffers
+    const [steps, points, words, outline] = this.#domainBuffers
     this.#limitBindings = this.#bind(this.#limitPipeline, 0, {
       0: this.#frameUniform,
       1: this.#limitUniform,
       2: steps,
       3: points,
+      6: words,
     })
     this.#storeBindings = this.#bind(this.#storePipeline, 0, {
       0: this.#frameUniform,
       1: this.#storeUniform,
       2: steps,
       3: points,
+      6: words,
     })
     this.#storedStrips = 0
     this.#lastDomain = performance.now()

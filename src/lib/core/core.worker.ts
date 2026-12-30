@@ -8,7 +8,7 @@ type Core = { memory: WebAssembly.Memory } & {
 } & Record<
   | 'input_ptr'
   | 'vertices_ptr' | 'vertex_count' | 'edges_ptr' | 'edge_count' | 'generators_ptr' | 'generator_count' | 'tree_truncated'
-  | 'steps_ptr' | 'step_count' | 'face_count' | 'points_ptr' | 'point_count' | 'outline_ptr' | 'outline_count' | 'base_ptr' | 'domain_complete' | 'limit_set_full' | 'indiscrete_proof' | 'domain_imprecise' | 'class_ptr' | 'class_len' | 'group_guess',
+  | 'steps_ptr' | 'step_count' | 'face_count' | 'words_ptr' | 'word_count' | 'points_ptr' | 'point_count' | 'outline_ptr' | 'outline_count' | 'base_ptr' | 'domain_complete' | 'limit_set_full' | 'indiscrete_proof' | 'domain_imprecise' | 'class_ptr' | 'class_len' | 'group_guess',
   () => number
 >
 
@@ -48,6 +48,7 @@ function run(core: Core, request: Request): TreeResult | DomainResult {
     kind: 'domain',
     time: performance.now() - start,
     steps: read(core.steps_ptr(), STEP_BYTES * core.step_count()),
+    words: read(core.words_ptr(), 4 * core.word_count()),
     points: read(core.points_ptr(), 16 * core.point_count()),
     outline: read(core.outline_ptr(), RIM_BYTES * core.outline_count()),
     base: Array.from(new Float32Array(read(core.base_ptr(), 32))),
@@ -63,6 +64,6 @@ function run(core: Core, request: Request): TreeResult | DomainResult {
 
 self.onmessage = async ({ data }: MessageEvent<Request>) => {
   const result = run(await core, data)
-  const buffers = result.kind === 'tree' ? [result.vertices, result.edges] : [result.steps, result.points, result.outline]
+  const buffers = result.kind === 'tree' ? [result.vertices, result.edges] : [result.steps, result.words, result.points, result.outline]
   self.postMessage(result, { transfer: buffers })
 }

@@ -18,6 +18,7 @@ use crate::discrete::{breaks_jorgensen, find_proof, find_proof_in_words, Proof};
 use crate::guess::{guess, Guess};
 use crate::math::*;
 use crate::tree::symmetric_generators;
+use crate::word::{Packed, Word};
 use std::{cell::Cell, collections::HashSet, f64::consts::PI};
 
 const PLANE_EPS: f64 = 1e-10;
@@ -57,26 +58,6 @@ const MAX_ROUGH_FACES: usize = 20;
 const MAX_ROUGH_STEPS: usize = 32;
 /// The most a sped-up step may move the origin (as cosh), to suit f32.
 const MAX_POWER_COSH: f64 = 1e5;
-
-/// Letters 0..4 are g₁, g₁⁻¹, g₂, g₂⁻¹, so x ^ 1 is the inverse of x.
-pub(crate) type Word = Vec<u8>;
-const MAX_WORD: usize = 2048;
-
-fn concat(a: &Word, b: &Word) -> Word {
-    let mut out = a.clone();
-    for &x in b {
-        if out.last() == Some(&(x ^ 1)) {
-            out.pop();
-        } else if out.len() < MAX_WORD {
-            out.push(x);
-        }
-    }
-    out
-}
-
-fn inverse_word(a: &Word) -> Word {
-    a.iter().rev().map(|x| x ^ 1).collect()
-}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Element {
@@ -350,12 +331,12 @@ impl Polyhedron {
                 // x is the point of the edge as seen from the copy m·D.
                 let mut x = x;
                 let mut m = Approx::ID;
-                let mut word = vec![];
+                let mut word = Word::default();
                 let mut cross = first;
                 let mut closed = false;
                 for _ in 0..MAX_CYCLE {
                     m = m.mul(&cross.approx());
-                    word = concat(&word, &cross.word);
+                    word = word.concat(&cross.word);
                     if m.m.is_identity(1e-5) {
                         closed = true;
                         break;
@@ -489,8 +470,7 @@ pub struct Step {
     pub row: [f32; 4],
     /// The element, taking points outside the face closer to o.
     pub m: [f32; 8],
-    /// Two bits per letter of the inverse, first letter lowest; then the number of
-    /// letters given, and 1 if there are more.
+    /// The word of the inverse of m, as given by `Packed::add`.
     pub word: [u32; 4],
 }
 
@@ -512,6 +492,8 @@ pub struct Domain {
     /// Faces of the domain, by increasing displacement, then shortcuts.
     pub steps: Vec<Step>,
     pub face_count: usize,
+    /// The letters of the steps' words, two bits each.
+    pub words: Vec<u32>,
     /// Spinors of limit points. One of them is about as close as any to each point of D.
     pub points: Vec<[f32; 4]>,
     /// The change of base point: the domain is for base⁻¹ G base.
@@ -545,18 +527,14 @@ fn pack(m: &M) -> [f32; 8] {
 }
 
 impl Step {
-    fn new(m: &M, word: &Word) -> Step {
+    fn new(m: &M, word: &Word, words: &mut Packed) -> Step {
         let (t, v) = m.orbit_point();
-        let mut bits = [0u32; 2];
-        for (i, &x) in word.iter().take(32).enumerate() {
-            bits[i / 16] |= (x as u32) << (2 * (i % 16));
-        }
         Step {
             // Rounded up by more than the float error of the shader's product, so
             // that a step never looks better than it is.
             row: [(t * (1.0 + 1e-6)) as f32, -v[0] as f32, -v[1] as f32, -v[2] as f32],
             m: pack(&m.inv()),
-            word: [bits[0], bits[1], word.len().min(32) as u32, (word.len() > 32) as u32],
+            word: words.add(word),
         }
     }
 }
@@ -577,8 +555,8 @@ struct Closure {
 /// another generator s if that is shorter. The search would find the same elements,
 /// but this way they are products of fewer long ones, so have less error.
 fn shorten(gens: &[(Approx, Word)]) -> Vec<(Approx, Word)> {
-    let inverse = |g: &(Approx, Word)| (g.0.inv(), inverse_word(&g.1));
-    let product = |a: &(Approx, Word), b: &(Approx, Word)| (a.0.mul(&b.0), concat(&a.1, &b.1));
+    let inverse = |g: &(Approx, Word)| (g.0.inv(), g.1.inverse());
+    let product = |a: &(Approx, Word), b: &(Approx, Word)| (a.0.mul(&b.0), a.1.concat(&b.1));
     let mut out: Vec<(Approx, Word)> = vec![];
     for g in gens {
         if !out.iter().any(|h| h.0.m.inv().same(&g.0.m, 1e-9)) {
@@ -625,7 +603,7 @@ fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
             }
             return false;
         }
-        for (m, word) in [(m.inv(), inverse_word(&word)), (m, word)] {
+        for (m, word) in [(m.inv(), word.inverse()), (m, word)] {
             let e = Element::new(next_id, m, word);
             next_id += 1;
             if poly.is_cut_by(e.n, e.off) {
@@ -679,7 +657,7 @@ fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
         for (cosh, m, i, j) in products {
             let (n, off, _) = bisector(&m.m);
             if cosh < MIN_COSH || poly.is_cut_by(n, off) {
-                changed |= add(&mut poly, m, concat(&active[i].word, &active[j].word));
+                changed |= add(&mut poly, m, active[i].word.concat(&active[j].word));
             }
         }
         if tested.len() > MAX_PRODUCTS {
@@ -713,7 +691,7 @@ fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
                     .min_by(|a, b| a.1.cosh().total_cmp(&b.1.cosh()));
                 match best {
                     Some((e, h)) if h.cosh() < t * (1.0 - 1e-9) => {
-                        word = concat(&inverse_word(&e.word), &word);
+                        word = e.word.inverse().concat(&word);
                         g = h;
                     }
                     _ => break,
@@ -755,7 +733,7 @@ pub(crate) struct Cycle {
 impl Cycle {
     /// Follows p through the face pairings until nothing new comes up.
     pub fn new(p: V3, active: &[Element], max: usize) -> Cycle {
-        let mut nodes: Vec<(V3, M, Word)> = vec![(p, M::ID, vec![])];
+        let mut nodes: Vec<(V3, M, Word)> = vec![(p, M::ID, Word::default())];
         let mut loops: Vec<(M, Word)> = vec![];
         let mut i = 0;
         while i < nodes.len() && nodes.len() < max {
@@ -766,13 +744,13 @@ impl Cycle {
                     continue;
                 }
                 let next = e.m.inv().mul(&path);
-                let next_word = concat(&inverse_word(&e.word), &word);
+                let next_word = e.word.inverse().concat(&word);
                 let r = act_klein(&next, p);
                 match nodes.iter().find(|n| dot(sub(n.0, r), sub(n.0, r)) < 1e-10) {
                     Some((_, other, other_word)) => {
                         let m = other.inv().mul(&next);
                         if !m.is_identity(1e-6) && !loops.iter().any(|f| f.0.same(&m, 1e-6)) {
-                            loops.push((m, concat(&inverse_word(other_word), &next_word)));
+                            loops.push((m, other_word.inverse().concat(&next_word)));
                         }
                     }
                     None => nodes.push((r, next, next_word)),
@@ -912,7 +890,7 @@ fn translation(n: V3, d: f64) -> M {
 
 impl Domain {
     pub fn build(input: &[M]) -> Domain {
-        let given: Vec<_> = symmetric_generators(input).iter().map(|g| (Approx::rounded(g.m), vec![g.label as u8])).collect();
+        let given: Vec<_> = symmetric_generators(input).iter().map(|g| (Approx::rounded(g.m), Word::letter(g.label as u8))).collect();
         let gens = shorten(&given);
         // If the entries are huge, the determinant is only rounding error, and the
         // generator may have been left out as singular.
@@ -977,7 +955,8 @@ impl Domain {
         if rough {
             active.truncate(MAX_ROUGH_FACES);
         }
-        let mut steps: Vec<Step> = active.iter().map(|e| Step::new(&e.m, &e.word)).collect();
+        let mut words = Packed::default();
+        let mut steps: Vec<Step> = active.iter().map(|e| Step::new(&e.m, &e.word, &mut words)).collect();
         let face_count = steps.len();
 
         let full = complete && poly.is_inside_ball();
@@ -1009,7 +988,7 @@ impl Domain {
         let max_steps = if rough { MAX_ROUGH_STEPS } else { face_count + MAX_SHORTCUTS };
         let mut seen: Vec<M> = active.iter().map(|e| e.m).collect();
         'shortcuts: for (m, word) in shortcuts {
-            for (mut m, mut word) in [(m.inv(), inverse_word(&word)), (m, word)] {
+            for (mut m, mut word) in [(m.inv(), word.inverse()), (m, word)] {
                 for _ in 0..12 {
                     if m.orbit_point().0 > MAX_POWER_COSH {
                         break;
@@ -1019,9 +998,9 @@ impl Domain {
                             break 'shortcuts;
                         }
                         seen.push(m);
-                        steps.push(Step::new(&m, &word));
+                        steps.push(Step::new(&m, &word, &mut words));
                     }
-                    word = concat(&word, &word);
+                    word = word.concat(&word);
                     m = m.mul(&m);
                 }
             }
@@ -1029,6 +1008,7 @@ impl Domain {
 
         Domain {
             steps,
+            words: words.0,
             face_count,
             points: points
                 .iter()

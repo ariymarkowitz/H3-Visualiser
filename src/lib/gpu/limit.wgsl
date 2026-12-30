@@ -18,6 +18,8 @@ struct Step {
   row: vec4f,
   ab: vec4f,
   cd: vec4f,
+  // The word of the inverse: where its first letters are in `words`, and those of its
+  // own inverse; its length; and how many letters are stored of each, 16 bits each.
   word: vec4u,
 }
 
@@ -48,6 +50,7 @@ struct Limit {
 @group(0) @binding(1) var<uniform> limit: Limit;
 @group(0) @binding(2) var<storage, read> steps: array<Step>;
 @group(0) @binding(3) var<storage, read> points: array<vec4f>;
+@group(0) @binding(6) var<storage, read> words: array<u32>;
 
 fn cmul(a: vec2f, b: vec2f) -> vec2f {
   return vec2f(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
@@ -83,50 +86,104 @@ fn toSphere(s: vec4f) -> vec3f {
   return vec3f(2.0 * z.x, -2.0 * z.y, dot(s.xy, s.xy) - dot(s.zw, s.zw));
 }
 
-// A freely reduced word, two bits per letter.
-struct Word {
-  bits: vec2u,
-  length: u32,
-  // Set once the word outgrows the storage. It is left alone after that.
+// Sixteen letters of a stored word, from the i-th on, at two bits each.
+fn lettersAt(word: u32, i: u32) -> u32 {
+  let k = word + (i >> 4u);
+  let shift = 2u * (i & 15u);
+  if (shift == 0u) { return words[k]; }
+  return (words[k] >> shift) | (words[k + 1u] << (32u - shift));
+}
+
+// How many letters are the same, of `most` from the i-th of a and the j-th of b.
+fn matching(a: u32, i: u32, b: u32, j: u32, most: u32) -> u32 {
+  for (var n = 0u; n < most; n += 16u) {
+    let differ = lettersAt(a, i + n) ^ lettersAt(b, j + n);
+    if (differ != 0u) { return min(most, n + (countTrailingZeros(differ) >> 1u)); }
+  }
+  return most;
+}
+
+// The letters `start` to `end` of the word of a step.
+struct Piece { step: u32, start: u32, end: u32 }
+
+// The words of the steps can be very long, and mostly cancel each other. So their
+// product, freely reduced, is kept as the pieces of them that are left.
+const MAX_PIECES = 24u;
+struct Product {
+  pieces: array<Piece, MAX_PIECES>,
+  count: u32,
+  // Set once it can't be followed. It is left alone after that, as its first letters
+  // are unlikely to change.
   frozen: bool,
 }
 
-fn letterAt(bits: vec2u, i: u32) -> u32 {
-  return (bits[i >> 4u] >> (2u * (i & 15u))) & 3u;
+fn append(product: ptr<function, Product>, step: u32) {
+  if ((*product).frozen) { return; }
+  let next = steps[step].word;
+  // How many letters of it have cancelled.
+  var start = 0u;
+  var count = (*product).count;
+  var end = 0u;
+  while (count > 0u) {
+    let last = (*product).pieces[count - 1u];
+    end = last.end;
+    if (start == next.z) { break; }
+    // The end of the last piece cancels where its inverse matches the new word.
+    let before = steps[last.step].word;
+    let gone = before.z - last.end;
+    let most = min(last.end - last.start, next.z - start);
+    let known = min(most, min(max(before.w >> 16u, gone) - gone, max(next.w & 0xffffu, start) - start));
+    let n = matching(before.y, gone, next.x, start, known);
+    if (n == known && known < most) {
+      (*product).frozen = true;
+      return;
+    }
+    start += n;
+    end -= n;
+    if (end > last.start) { break; }
+    count--;
+  }
+  if (start < next.z && count == MAX_PIECES) {
+    (*product).frozen = true;
+    return;
+  }
+  if (count > 0u) { (*product).pieces[count - 1u].end = end; }
+  if (start < next.z) {
+    (*product).pieces[count] = Piece(step, start, next.z);
+    count++;
+  }
+  (*product).count = count;
 }
 
-fn append(word: Word, more: vec4u) -> Word {
-  var out = word;
-  if (out.frozen) { return out; }
-  for (var i = 0u; i < more.z; i++) {
-    let x = letterAt(more.xy, i);
-    if (out.length > 0u && letterAt(out.bits, out.length - 1u) == (x ^ 1u)) {
-      out.length--;
-    } else if (out.length < 32u) {
-      let shift = 2u * (out.length & 15u);
-      let k = out.length >> 4u;
-      out.bits[k] = (out.bits[k] & ~(3u << shift)) | (x << shift);
-      out.length++;
-    } else {
-      out.frozen = true;
-      return out;
+// The first letter sets the color, and later ones shift it by less and less.
+fn productColor(product: ptr<function, Product>) -> vec3f {
+  var weights = array<f32, 3>(1.0, 0.2, 0.08);
+  var color = vec3f(0.0);
+  var found = 0u;
+  for (var k = 0u; k < (*product).count && found < 3u; k++) {
+    let piece = (*product).pieces[k];
+    let word = steps[piece.step].word;
+    for (var i = piece.start; i < min(piece.end, word.w & 0xffffu) && found < 3u; i++) {
+      color = mix(color, limit.letters[lettersAt(word.x, i) & 3u].rgb, weights[found]);
+      found++;
     }
   }
-  out.frozen = more.w != 0u;
-  return out;
+  if (found == 0u) { return frame.foreground; }
+  return color;
 }
 
 struct Address {
   // Chordal distance to the limit set.
   distance: f32,
-  // The word taking D to the copy of it that the point is in.
-  word: Word,
+  // From the first letters of the word taking D to the copy of it that the point is in.
+  color: vec3f,
 }
 
 fn locate(u: vec3f, footprint: f32) -> Address {
-  var product = Mat(limit.startAB, limit.startCD);
-  var s = apply(product, fromSphere(u));
+  var moved = Mat(limit.startAB, limit.startCD);
+  var s = apply(moved, fromSphere(u));
   var out: Address;
+  var product: Product;
   // |γs|², which is one over the derivative of γ.
   var shrink = 1.0;
   // If every point is a limit point, only the start of the address is needed.
@@ -161,15 +218,16 @@ fn locate(u: vec3f, footprint: f32) -> Address {
     }
     let m = Mat(steps[index].ab, steps[index].cd);
     s = apply(m, s);
-    product = mul(m, product);
-    if (limit.colored != 0u) { out.word = append(out.word, steps[index].word); }
+    moved = mul(m, moved);
+    if (limit.colored != 0u) { append(&product, u32(index)); }
   }
 
+  out.color = productColor(&product);
   if (limit.full != 0u) { return out; }
 
   // The chordal distance between spinors s and t is 2 |s ∧ t| / (|s| |t|), and
   // the wedge product is unchanged by γ.
-  let back = inverse(product);
+  let back = inverse(moved);
   // The squared distance, before scaling, at which a pixel is certainly on the limit
   // set.
   let covered = 0.01 * footprint * footprint / shrink;
@@ -185,20 +243,11 @@ fn locate(u: vec3f, footprint: f32) -> Address {
   return out;
 }
 
-fn addressColor(word: Word) -> vec3f {
-  if (limit.colored == 0u || word.length == 0u) { return frame.foreground; }
-  // The first letter sets the color, and later ones shift it by less and less.
-  var color = limit.letters[letterAt(word.bits, 0u)].rgb;
-  if (word.length > 1u) { color = mix(color, limit.letters[letterAt(word.bits, 1u)].rgb, 0.2); }
-  if (word.length > 2u) { color = mix(color, limit.letters[letterAt(word.bits, 2u)].rgb, 0.08); }
-  return color;
-}
-
 // Premultiplied color of the sphere at a point u, at depth `depth`.
 fn surface(u: vec3f, depth: f32, facing: f32) -> vec4f {
   let pixel = frame.pixel * depth / limit.scale;
   let address = locate(u, pixel);
-  return line(addressColor(address.word), address.distance / pixel, u, facing);
+  return line(address.color, address.distance / pixel, u, facing);
 }
 
 // Colors a point u whose distance from the limit set is d pixels.
@@ -287,7 +336,7 @@ fn storeFragment(in: FaceVarying) -> @location(0) vec4f {
   }
   // Texels cover less of the sphere towards the corners.
   let address = locate(normalize(p), texel * pow(dot(p, p), -0.75));
-  return vec4f(addressColor(address.word), address.distance / (STORED_RANGE * texel));
+  return vec4f(address.color, address.distance / (STORED_RANGE * texel));
 }
 
 fn storedSurface(u: vec3f, depth: f32, facing: f32) -> vec4f {
