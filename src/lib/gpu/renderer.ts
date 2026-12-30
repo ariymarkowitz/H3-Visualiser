@@ -62,6 +62,8 @@ const LIMIT_FORMAT = 'rgba8unorm'
 const LEVELS = [[1, 1], [5, 1], [24, 1], [24, 8]]
 const MIN_EDGE_SIZE = 0.005
 const MAX_VERTICES = 600_000
+// The most to look for at first. The rest are found once the group stops changing.
+const FIRST_VERTICES = 100_000
 
 // Aim for the time a frame takes on the GPU (ms) while something is moving. The
 // limit set is drawn at a lower resolution if needed to stay near it.
@@ -69,6 +71,10 @@ const SLOW_FRAME = 15
 const FAST_FRAME = 10
 const TARGET_FRAME = 12.5
 const MIN_SCALE = 0.35
+// Large trees also have only their first edges drawn, those of the shortest words. This is
+// how many to start with, and the fewest.
+const START_EDGES = 150_000
+const MIN_EDGES = 60_000
 // How long to wait after the last movement before drawing at full resolution. That
 // can take several frames' worth of time, so it is done in strips, one per frame,
 // and dropped if anything moves.
@@ -137,6 +143,9 @@ export class Renderer {
   #tree: { edges: number; vertices: number; generators: TreeResult['generators']; truncated: boolean } | undefined
   #treeBuffers: { vertices: GPUBuffer; edges: GPUBuffer; visible: GPUBuffer[] } | undefined
   #treeBindings: { cull: GPUBindGroup; draw: GPUBindGroup[] } | undefined
+  // The group, until all of its tree has been asked for.
+  #group: { matrices: TreeRequest['matrices']; depth: number } | undefined
+  #lastGroup = 0
   #domain: DomainResult | undefined
   #limitBindings: GPUBindGroup | undefined
   #outlineBindings: GPUBindGroup | undefined
@@ -166,6 +175,9 @@ export class Renderer {
   #moved = false
   #dirty = true
   #scale = 1
+  // The most edges to draw while something is moving, and whether any were left out.
+  #edgeLimit = START_EDGES
+  #edgesCut = false
   // Running average.
   #frameTime = TARGET_FRAME
   // Below 1 if the limit set shown isn't exact. It is 0 if it came from the store.
@@ -320,7 +332,13 @@ export class Renderer {
   setGroup(gens: CMat[], depth: number) {
     const matrices = packMatrices(gens)
     this.#domainWorker.request({ kind: 'domain', matrices })
-    this.#treeWorker.request({ kind: 'tree', matrices, depth, minSize: MIN_EDGE_SIZE, maxVertices: MAX_VERTICES })
+    this.#requestTree({ matrices, depth }, FIRST_VERTICES)
+    this.#lastGroup = performance.now()
+    this.#group = { matrices, depth }
+  }
+
+  #requestTree(group: { matrices: TreeRequest['matrices']; depth: number }, maxVertices: number) {
+    this.#treeWorker.request({ kind: 'tree', ...group, minSize: MIN_EDGE_SIZE, maxVertices })
   }
 
   // Moves everything by an isometry. This costs nothing beyond drawing a frame.
@@ -358,6 +376,10 @@ export class Renderer {
     const dt = time - this.#lastFrame
     this.#lastFrame = time
     this.camera.update(dt)
+    if (this.#group && this.#tree?.truncated && performance.now() - this.#lastGroup > SETTLE_MS) {
+      this.#requestTree(this.#group, MAX_VERTICES)
+      this.#group = undefined
+    }
     // If the GPU is behind, let it catch up rather than queueing frames.
     if (this.#inFlight > 1 || !this.#look) return
     if (this.#dirty) {
@@ -367,10 +389,10 @@ export class Renderer {
       if (this.#dense) this.#draw(1, 'density')
       else if (this.#storeReady()) this.#draw(1, 'stored')
       else this.#draw(this.#scale)
-    } else if (this.#dense) {
-      if (this.#batches < DENSITY_BATCHES && this.#look.limitSetVisibility !== 'none') this.#draw(1, 'density')
-    } else if (this.#drawnScale < 1 && time - this.#lastMotion > SETTLE_MS) {
-      if (this.#strips < STRIPS) this.#drawStrip(this.#strips++)
+    } else if (this.#dense && this.#batches < DENSITY_BATCHES && this.#look.limitSetVisibility !== 'none') {
+      this.#draw(1, 'density')
+    } else if ((this.#drawnScale < 1 || this.#edgesCut) && time - this.#lastMotion > SETTLE_MS) {
+      if (this.#drawnScale < 1 && this.#strips < STRIPS) this.#drawStrip(this.#strips++)
       else this.#draw(1, 'ready')
     } else if (this.#storeWanted()) {
       const encoder = this.#device.createCommandEncoder()
@@ -762,7 +784,8 @@ export class Renderer {
   }
 
   // Draws a frame, with the limit set at the given resolution. It is worked out
-  // exactly, or taken from the store or the density map, or its textures are ready and already hold it.
+  // exactly, or taken from the store or the density map, or its textures are ready and already
+  // hold it. In that case nothing is moving, so every edge is drawn.
   #draw(scale: number, source: 'exact' | 'stored' | 'density' | 'ready' = 'exact') {
     const look = this.#look!
     const device = this.#device
@@ -772,15 +795,18 @@ export class Renderer {
     const encoder = device.createCommandEncoder()
 
     const tree = this.#treeBindings
+    const all = this.#tree?.edges ?? 0
+    const edges = source === 'ready' ? all : Math.min(all, this.#edgeLimit)
+    this.#edgesCut = edges < all
     if (tree && this.#tree) {
       const draws = [...LEVELS.map(([segments, pieces]) => pieces * (2 * segments + 4)), 4].flatMap(count => [count, 0, 0, 0])
       device.queue.writeBuffer(this.#draws, 0, new Uint32Array(draws))
       const pass = encoder.beginComputePass()
       pass.setBindGroup(0, tree.cull)
       pass.setPipeline(this.#cullEdges)
-      pass.dispatchWorkgroups(Math.ceil(this.#tree.edges / 64))
+      pass.dispatchWorkgroups(Math.ceil(edges / 64))
       pass.setPipeline(this.#cullNodes)
-      pass.dispatchWorkgroups(Math.ceil(this.#tree.vertices / 64))
+      pass.dispatchWorkgroups(Math.ceil((this.#tree.vertices * edges) / all / 64))
       pass.end()
     }
 
@@ -834,19 +860,29 @@ export class Renderer {
     pass.end()
 
     this.#submit(encoder, time => {
-      if (source === 'exact' && scale === this.#scale) this.#adapt(time)
+      const current = this.#tree?.edges === all && edges === Math.min(all, this.#edgeLimit)
+      if (source !== 'ready' && current && (source !== 'exact' || scale === this.#scale)) this.#adapt(time, edges, all, source === 'exact')
     })
   }
 
-  #adapt(time: number) {
+  // Changes how much is drawn while moving, from the time taken by a frame with this many of
+  // all the edges. The resolution only matters if the limit set was worked out for it.
+  #adapt(time: number, edges: number, all: number, exact: boolean) {
     const average = (this.#frameTime = 0.85 * this.#frameTime + 0.15 * time)
     let scale = this.#scale
-    // Far too slow, so go straight to about the right resolution.
-    if (time > 1.5 * SLOW_FRAME) scale = Math.max(MIN_SCALE, scale * Math.sqrt(TARGET_FRAME / time))
-    else if (average > SLOW_FRAME) scale = Math.max(MIN_SCALE, scale * 0.8)
-    else if (average < FAST_FRAME) scale = Math.min(1, scale * 1.25)
-    if (scale === this.#scale) return
+    let limit = this.#edgeLimit
+    if (time > SLOW_FRAME * 1.5 || average > SLOW_FRAME) {
+      // If it is far too slow, go straight to about the right amount.
+      const change = time > 1.5 * SLOW_FRAME ? TARGET_FRAME / time : 0.64
+      if (edges > MIN_EDGES) limit = Math.max(MIN_EDGES, Math.floor(edges * change))
+      else if (exact) scale = Math.max(MIN_SCALE, scale * Math.sqrt(change))
+    } else if (average < FAST_FRAME) {
+      if (exact && scale < 1) scale = Math.min(1, scale * 1.25)
+      else if (edges < all) limit = Math.min(all, Math.ceil(edges * 1.25))
+    }
+    if (scale === this.#scale && limit === this.#edgeLimit) return
     this.#scale = scale
+    this.#edgeLimit = limit
     // Starting between the two limits, so it takes several frames to change again.
     this.#frameTime = TARGET_FRAME
   }
