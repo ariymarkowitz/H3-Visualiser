@@ -69,6 +69,8 @@ getters! {
     face_count: usize = |s| s.domain.face_count;
     words_ptr: *const u32 = |s| s.domain.words.as_ptr();
     word_count: usize = |s| s.domain.words.len();
+    grid_ptr: *const u32 = |s| s.domain.grid.as_ptr();
+    grid_count: usize = |s| s.domain.grid.len();
     points_ptr: *const [f32; 4] = |s| s.domain.points.as_ptr();
     point_count: usize = |s| s.domain.points.len();
     outline_ptr: *const domain::Rim = |s| s.domain.outline.as_ptr();

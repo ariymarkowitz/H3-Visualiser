@@ -51,6 +51,8 @@ struct Limit {
 @group(0) @binding(2) var<storage, read> steps: array<Step>;
 @group(0) @binding(3) var<storage, read> points: array<vec4f>;
 @group(0) @binding(6) var<storage, read> words: array<u32>;
+// Which steps to try in each cell of a grid on the sphere. See `grid` in domain.rs.
+@group(0) @binding(7) var<storage, read> grid: array<u32>;
 
 fn cmul(a: vec2f, b: vec2f) -> vec2f {
   return vec2f(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
@@ -174,6 +176,17 @@ fn productColor(product: ptr<function, Product>) -> vec3f {
   return select(1.055 * pow(light, vec3f(1.0 / 2.4)) - 0.055, 12.92 * light, light <= vec3f(0.0031308));
 }
 
+// The cell of the grid that a point of the sphere is in. Matches `grid` in domain.rs.
+const GRID = 16.0;
+fn gridCell(v: vec3f) -> u32 {
+  let a = abs(v);
+  var side = 4u;
+  var p = v.xyz;
+  if (a.x >= a.y && a.x >= a.z) { side = 0u; p = v.yzx; } else if (a.y >= a.z) { side = 2u; p = v.zxy; }
+  let xy = vec2u(clamp((p.xy / abs(p.z) + 1.0) * (GRID / 2.0), vec2f(0.0), vec2f(GRID - 1.0)));
+  return ((side + select(0u, 1u, p.z < 0.0)) * u32(GRID) + xy.y) * u32(GRID) + xy.x;
+}
+
 struct Address {
   // Chordal distance to the limit set.
   distance: f32,
@@ -199,7 +212,9 @@ fn locate(u: vec3f, footprint: f32) -> Address {
     let v = vec4f(1.0, toSphere(s));
     var best = 0.9999;
     var index = -1;
-    for (var i = 0; i < i32(limit.faceCount); i++) {
+    let cell = 2u * gridCell(v.yzw);
+    for (var k = grid[cell]; k < grid[cell + 1u]; k++) {
+      let i = i32(grid[k]);
       let l = dot(steps[i].row, v);
       if (l < best) {
         best = l;
@@ -210,7 +225,8 @@ fn locate(u: vec3f, footprint: f32) -> Address {
     // Slow progress means the point is close to the fixed point of a (nearly)
     // parabolic element, which is what the shortcuts are for.
     if (best > 0.8) {
-      for (var i = i32(limit.faceCount); i < i32(limit.stepCount); i++) {
+      for (var k = grid[cell + 1u]; k < grid[cell + 2u]; k++) {
+        let i = i32(grid[k]);
         let l = dot(steps[i].row, v);
         if (l < best) {
           best = l;

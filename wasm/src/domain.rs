@@ -461,6 +461,62 @@ impl Polyhedron {
     }
 }
 
+/// Cells along each side of a face of the grid. Matches limit.wgsl.
+pub const GRID: usize = 16;
+
+/// For each cell of a grid on the sphere, the steps that could be the best one at some
+/// point in it, so that the shader needn't try them all. The cells are those of a cube
+/// projected onto the sphere. Starts with where the list of faces for each cell starts,
+/// and its list of shortcuts, and then the end; then come the lists.
+fn grid(steps: &[Step], face_count: usize) -> Vec<u32> {
+    let h = 1.0 / GRID as f64;
+    let planes: Vec<(f64, V3, f64)> = steps
+        .iter()
+        .map(|s| {
+            let w = [-s.row[1] as f64, -s.row[2] as f64, -s.row[3] as f64];
+            (s.row[0] as f64, w, dot(w, w))
+        })
+        .collect();
+    let cells = 6 * GRID * GRID;
+    let mut starts = Vec::with_capacity(2 * cells + 1);
+    let mut lists: Vec<u32> = vec![];
+    let mut bounds = vec![(0.0, 0.0); steps.len()];
+    for cell in 0..cells {
+        let (side, q, p) = (cell / (GRID * GRID), cell / GRID % GRID, cell % GRID);
+        let at = |x: f64, y: f64| {
+            let mut v = [0.0; 3];
+            v[side / 2] = if side % 2 == 1 { -1.0 } else { 1.0 };
+            v[(side / 2 + 1) % 3] = x;
+            v[(side / 2 + 2) % 3] = y;
+            scale(v, 1.0 / dot(v, v).sqrt())
+        };
+        let (x, y) = ((2 * p + 1) as f64 * h - 1.0, (2 * q + 1) as f64 * h - 1.0);
+        let v = at(x, y);
+        // The cell is within an angle r of v. Slightly more, for rounding in the shader.
+        let cos = [(-h, -h), (h, -h), (-h, h), (h, h)].iter().map(|(a, b)| dot(v, at(x + a, y + b))).fold(1.0, f64::min) - 1e-5;
+        let sin = (1.0 - cos * cos).sqrt();
+        // The least and greatest that T - w·u can be in the cell.
+        for (b, (t, w, len)) in bounds.iter_mut().zip(&planes) {
+            let along = dot(*w, v);
+            let across = (len - along * along).max(0.0).sqrt();
+            let len = len.sqrt();
+            let most = if along >= len * cos { len } else { along * cos + across * sin };
+            let least = if along <= -len * cos { -len } else { along * cos - across * sin };
+            *b = (t - most, t - least);
+        }
+        let best = bounds[..face_count].iter().map(|b| b.1).fold(1.0, f64::min) * (1.0 + 1e-5);
+        for range in [0..face_count, face_count..steps.len()] {
+            starts.push(lists.len() as u32);
+            lists.extend(range.filter(|&i| bounds[i].0 <= best).map(|i| i as u32));
+        }
+    }
+    starts.push(lists.len() as u32);
+    let offset = starts.len() as u32;
+    starts.iter_mut().for_each(|s| *s += offset);
+    starts.extend(lists);
+    starts
+}
+
 /// One element for the shader to apply. Matches `Step` in limit.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -494,6 +550,8 @@ pub struct Domain {
     pub face_count: usize,
     /// The letters of the steps' words, two bits each.
     pub words: Vec<u32>,
+    /// Which steps to try where.
+    pub grid: Vec<u32>,
     /// Spinors of limit points. One of them is about as close as any to each point of D.
     pub points: Vec<[f32; 4]>,
     /// The change of base point: the domain is for base⁻¹ G base.
@@ -1007,6 +1065,7 @@ impl Domain {
         }
 
         Domain {
+            grid: grid(&steps, face_count),
             steps,
             words: words.0,
             face_count,

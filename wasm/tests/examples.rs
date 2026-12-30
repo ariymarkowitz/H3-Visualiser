@@ -172,6 +172,48 @@ fn domains_close_up() {
     }
 }
 
+/// The grid shouldn't leave out the best face or shortcut anywhere.
+#[test]
+fn grid_has_the_best_steps() {
+    let riley = |x: f64, y: f64| [m([r(1.), r(1.), r(0.), r(1.)]), m([r(1.), r(0.), (x, y), r(1.)])];
+    let groups = [
+        ("schottky", schottky()),
+        ("gasket", gasket()),
+        ("figure eight", figure_eight()),
+        ("modular", modular()),
+        ("fibre", fibre()),
+        ("golden", golden()),
+        ("near the edge", riley(1.51, -1.16669)),
+        ("at the edge", riley(1.51, -1.16668928)),
+        ("not discrete", riley(1.509, -1.16668928)),
+    ];
+    for (name, g) in groups {
+        let d = Domain::build(&g);
+        let mut tried = 0;
+        let n = 100_000;
+        for v in sphere(n) {
+            // As the shader finds it.
+            let a = v.map(f64::abs);
+            let axis = if a[0] >= a[1] && a[0] >= a[2] { 0 } else if a[1] >= a[2] { 1 } else { 2 };
+            let at = |x: f64| (((x / a[axis] + 1.0) / 2.0 * GRID as f64) as usize).min(GRID - 1);
+            let side = 2 * axis + (v[axis] < 0.0) as usize;
+            let cell = 2 * ((side * GRID + at(v[(axis + 2) % 3])) * GRID + at(v[(axis + 1) % 3]));
+            let list = |k: usize| &d.grid[d.grid[cell + k] as usize..d.grid[cell + k + 1] as usize];
+            let value = |i: usize| {
+                let row = d.steps[i].row.map(f64::from);
+                row[0] + row[1] * v[0] + row[2] * v[1] + row[3] * v[2]
+            };
+            let least = |from: f64, steps: &mut dyn Iterator<Item = usize>| steps.map(value).fold(from, f64::min);
+            let face = least(0.9999, &mut (0..d.face_count));
+            assert_eq!(face, least(0.9999, &mut list(0).iter().map(|&i| i as usize)), "{name}: face at {v:?}");
+            let shortcut = least(face, &mut (d.face_count..d.steps.len()));
+            assert_eq!(shortcut, least(face, &mut list(1).iter().map(|&i| i as usize)), "{name}: shortcut at {v:?}");
+            tried += list(0).len();
+        }
+        println!("grid {name}: {:.1} of {} faces tried on average", tried as f64 / n as f64, d.face_count);
+    }
+}
+
 /// The first three letters of the product of the words of some steps, as the shader
 /// finds them, and whether they are sure to be right.
 fn first_letters(d: &Domain, picks: &[usize]) -> (Vec<u8>, bool) {
