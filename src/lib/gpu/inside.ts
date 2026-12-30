@@ -151,7 +151,10 @@ export class InsideView {
   #device: GPUDevice
   #canvas: HTMLCanvasElement
   #context: GPUCanvasContext
-  #pipeline: GPURenderPipeline
+  #layout: GPUBindGroupLayout
+  // For each number of samples, whether the domain is finished or not.
+  #pipelines = new Map<string, GPURenderPipeline>()
+  #describePipeline: (samples: number, unfinished: boolean) => GPURenderPipelineDescriptor
   #showPipeline: GPURenderPipeline
   #sampler: GPUSampler
   // The picture while moving, and the one at full size for when it is still.
@@ -204,11 +207,30 @@ export class InsideView {
     this.#canvas = canvas
     this.#context = context
     const module = device.createShaderModule({ code: insideCode })
-    this.#pipeline = device.createRenderPipeline({
-      layout: 'auto',
-      vertex: { module, entryPoint: 'vertex' },
-      fragment: { module, entryPoint: 'fragment', targets: [{ format }] },
+    this.#layout = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        ...[1, 2, 3, 6, 7, 8, 9, 10].map(binding => ({
+          binding, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' as const },
+        })),
+        { binding: 11, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+        { binding: 12, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+      ],
     })
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] })
+    this.#describePipeline = (samples, unfinished) => ({
+      layout,
+      vertex: { module, entryPoint: 'vertex' },
+      fragment: { module, entryPoint: 'fragment', targets: [{ format }], constants: { SAMPLES: samples, UNFINISHED: +unfinished } },
+    })
+    // These take a while, so they are made ahead of time. It doesn't matter if one fails here, as then it
+    // is made when it is needed.
+    for (const samples of [1, STILL_SAMPLES]) {
+      for (const unfinished of [false, true]) {
+        device.createRenderPipelineAsync(this.#describePipeline(samples, unfinished))
+          .then(pipeline => this.#pipelines.set(`${samples} ${unfinished}`, pipeline), () => {})
+      }
+    }
     this.#showPipeline = device.createRenderPipeline({
       layout: 'auto',
       vertex: { module, entryPoint: 'vertex' },
@@ -335,7 +357,7 @@ export class InsideView {
     const [frameBuffer, pieceBuffer, openingBuffer, neighborBuffer, exits, steps, nearby] = this.#buffers
     const bound = { 0: this.#uniform, 1: frameBuffer, 2: pieceBuffer, 3: this.#sky, 6: openingBuffer, 7: neighborBuffer, 8: exits, 9: steps, 10: nearby }
     this.#bindings = this.#device.createBindGroup({
-      layout: this.#pipeline.getBindGroupLayout(0),
+      layout: this.#layout,
       entries: [
         ...Object.entries(bound).map(([binding, buffer]) => ({ binding: +binding, resource: { buffer } })),
         { binding: 11, resource: this.#signPicture.createView() },
@@ -414,6 +436,14 @@ export class InsideView {
     return { texture, bindings }
   }
 
+  #pipeline(samples: number) {
+    const unfinished = this.#reach > 0
+    const key = `${samples} ${unfinished}`
+    let pipeline = this.#pipelines.get(key)
+    if (!pipeline) this.#pipelines.set(key, (pipeline = this.#device.createRenderPipeline(this.#describePipeline(samples, unfinished))))
+    return pipeline
+  }
+
   // Draws the picture at `scale` times the size of the canvas. If given a strip, draws only that
   // part, over a picture from before at the usual size.
   #draw(colors: Colors, scale: number, samples: number, strip?: number): GPUCommandEncoder {
@@ -435,7 +465,6 @@ export class InsideView {
     u[7] = frames.count
     f.set([width, height], 8)
     u[10] = this.#loopCount
-    u[11] = samples
     f.set(negated(this.#vertex), 12)
     u[16] = this.#unfinished
     f[17] = this.#reach && Math.cosh(this.#reach)
@@ -460,7 +489,7 @@ export class InsideView {
       const [top, bottom] = [strip, strip + 1].map(i => Math.round((height * i) / this.#strips))
       pass.setScissorRect(0, top, width, bottom - top)
     }
-    pass.setPipeline(this.#pipeline)
+    pass.setPipeline(this.#pipeline(samples))
     pass.setBindGroup(0, this.#bindings)
     pass.draw(3)
     pass.end()

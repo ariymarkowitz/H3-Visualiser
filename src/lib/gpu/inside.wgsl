@@ -23,8 +23,8 @@ struct Inside {
   planeCount: u32,
   viewport: vec2f,
   loopCount: u32,
-  // Along each side of a pixel.
-  samples: u32,
+  // This keeps the next one in line.
+  spare: u32,
   // The vertex of the tree, with t negated.
   vertex: vec4f,
   // How many of the openings are unfinished. They come first.
@@ -116,6 +116,12 @@ struct Piece {
 @group(0) @binding(10) var<storage, read> nearby: array<u32>;
 @group(0) @binding(11) var signPicture: texture_2d<f32>;
 @group(0) @binding(12) var signSampler: sampler;
+
+// There is a version of the shader for each of these, as that is a lot faster than checking them.
+// How many rays there are along each side of a pixel.
+override SAMPLES: u32 = 1;
+// Whether the domain is unfinished.
+override UNFINISHED: bool = false;
 
 const SKY_SIZE = 96.0;
 // These match frames.ts.
@@ -224,7 +230,7 @@ fn covered(d: f32, r: f32, width: f32) -> f32 {
 }
 
 fn fog(distance: f32) -> f32 {
-  let x = distance / select(VISIBILITY, VISIBILITY_UNFINISHED, inside.reach > 0.0);
+  let x = distance / select(VISIBILITY, VISIBILITY_UNFINISHED, UNFINISHED);
   return exp(-x * x);
 }
 
@@ -536,6 +542,7 @@ fn skipWalls(cusp: u32, plane: vec4f, E: vec4f, F: vec4f, narrow: vec2f) -> f32 
 }
 
 fn look(offset: vec2f) -> vec3f {
+  // Rays end with a break instead of returning, as that is faster.
   // The ray in the current frame, which starts as the camera's. It looks along -z.
   var frame = 0;
   let d = normalize(vec3f(offset, -1.0));
@@ -550,7 +557,13 @@ fn look(offset: vec2f) -> vec3f {
   // How much light gets through what is in front.
   var through = 1.0;
   let count = i32(inside.planeCount);
-  let faint = select(FAINT, FAINT_UNFINISHED, inside.reach > 0.0);
+  let faint = select(FAINT, FAINT_UNFINISHED, UNFINISHED);
+
+  // If it ends at a wall, how long the last piece of it is, how directly it meets the wall, and how much
+  // of an outline is there.
+  var wallAt = -1.0;
+  var wallAway = 0.0;
+  var wallLine = 0.0;
 
   for (var n = 0; n < MAX_CROSSINGS; n++) {
     let row = frame * count;
@@ -579,8 +592,10 @@ fn look(offset: vec2f) -> vec3f {
     }
 
     // If the domain is unfinished, going through a face can lead out of it, or past a wall.
-    if (inside.reach > 0.0 && n > 0 && past > 1e-3 * (E.w + F.w)) {
-      return color + through * mix(inside.background, wall(0.5), clearness(travelled, through, faint));
+    if (UNFINISHED && n > 0 && past > 1e-3 * (E.w + F.w)) {
+      color += through * mix(inside.background, wall(0.5), clearness(travelled, through, faint));
+      through = 0.0;
+      break;
     }
 
     // The ray in the domain, measured from where it is nearest to the middle. There P is (P0 + D0),
@@ -605,7 +620,7 @@ fn look(offset: vec2f) -> vec3f {
 
     // The width of the ray on the sphere at infinity, and what to scale the outlines there by, as they
     // would look very thick from far out.
-    let sample = inside.pixel / f32(inside.samples);
+    let sample = inside.pixel / f32(SAMPLES);
     let spot = sample * exp(travelled) / sky.w;
     let gap = max(sample, OUTLINE_GAP) * exp(travelled) / sky.w;
     let thin = min(1.0, 2.5 * exp(travelled) / sky.w);
@@ -621,7 +636,7 @@ fn look(offset: vec2f) -> vec3f {
       // Where the outlines blend together it goes by the same width as they do, so that sharper pictures
       // don't have more fog.
       let misses = gap < 0.05 && out < 0.5 * gap;
-      if (end - begin > 1.5 && (n == 0 || inside.reach == 0.0)) {
+      if (end - begin > 1.5 && (n == 0 || !UNFINISHED)) {
         rim = smoothstep(1.5, 2.5, end - begin) * covered(out, SKY_EDGE * thin, spot);
       }
       if (misses || rim > 0.0) {
@@ -647,7 +662,7 @@ fn look(offset: vec2f) -> vec3f {
     // GPU is a lot slower if this is worked out in more than one place in the code.
     var far = false;
     var unfinished = false;
-    if (inside.unfinishedCount > 0u) {
+    if (UNFINISHED) {
       // Deep in a cusp, it can start off further than that on the finished side. Then it depends on which
       // side it goes to, as where it starts can be too close to both.
       let limit = acosh(max(inside.reach / nearest, 1.0));
@@ -690,7 +705,7 @@ fn look(offset: vec2f) -> vec3f {
     var u = tanh(min(end, 40.0));
     // The same for how far the edges are round.
     var roundEnd = select(-1.0, 1.0, n < ROUND_CROSSINGS);
-    if (inside.reach > 0.0) { roundEnd = tanh(begin + ROUND_DISTANCE - travelled); }
+    if (UNFINISHED) { roundEnd = tanh(begin + ROUND_DISTANCE - travelled); }
     // How far from the frame it could meet one of those, and a loop.
     let furthestEdge = DISTANCE_STEPS * (acosh(max(0.5 * (E.w + F.w), 1.0)) + max(ROUND_DISTANCE - travelled, 0.0)) + 1.0;
     let furthestLoop = select(1e9, DISTANCE_STEPS * asinh(limit) + 1.0, hit >= 0);
@@ -702,10 +717,10 @@ fn look(offset: vec2f) -> vec3f {
       let away = f32(entry >> 16u);
       let isEdge = i >= inside.loopCount;
       if (isEdge && roundEnd <= start) { break; }
-      if (isEdge && inside.reach > 0.0 && away > furthestEdge) { break; }
+      if (isEdge && UNFINISHED && away > furthestEdge) { break; }
       if (!isEdge && away > furthestLoop) { continue; }
       let reach = pieces[i].ends;
-      if (isEdge && inside.reach == 0.0 && reach.w < closest) { break; }
+      if (isEdge && !UNFINISHED && reach.w < closest) { break; }
       if (reach.z > reached || reach.w < closest) { continue; }
       let color = pieces[i].color;
       let radius = color.w;
@@ -745,26 +760,19 @@ fn look(offset: vec2f) -> vec3f {
         facing = -(b + at * a) / sqrt(1.0 - at * at) / sinh(VERTEX_RADIUS);
       }
     }
-    var shadow = 1.0;
-    if (inside.signCount > 0u) {
-      var stop = min(end, 40.0);
-      if (facing >= 0.0) { stop = atanh(u); }
-      let sign = meetSigns(e0, f0, begin, stop, sample, travelled - begin, reached);
-      if (sign.hit) {
-        travelled += sign.at - begin;
-        return color + through * mix(inside.background, sign.color, clearness(travelled, through, faint));
-      }
-      shadow = sign.shadow;
-    }
     if (facing >= 0.0) {
       travelled += atanh(u) - begin;
       let shaded = solid * (0.35 + 0.65 * min(facing, 1.0)) + 0.25 * pow(min(facing, 1.0), 24.0);
-      return color + through * mix(inside.background, shaded, clearness(travelled, through, faint));
+      color += through * mix(inside.background, shaded, clearness(travelled, through, faint));
+      through = 0.0;
+      break;
     }
 
     if (far) {
       let away = sinh(end) * nearest / sqrt(inside.reach * inside.reach - 1.0);
-      return color + through * mix(inside.background, shadow * wall(away), clearness(travelled + end - begin, through, faint));
+      wallAt = end - begin;
+      wallAway = away;
+      break;
     }
 
     if (hit < 0) {
@@ -772,7 +780,9 @@ fn look(offset: vec2f) -> vec3f {
       // so are all the copies of them, which gather at the limit set.
       let v = normalize(sky.xyz);
       if (unfinished) {
-        return color + through * mix(inside.background, wall(1.0), clearness(travelled, through, faint));
+        color += through * mix(inside.background, wall(1.0), clearness(travelled, through, faint));
+        through = 0.0;
+        break;
       }
       var edge = -1e9;
       var second = -1e9;
@@ -813,7 +823,9 @@ fn look(offset: vec2f) -> vec3f {
       // that it matches the rays that go through those.
       let meet = 0.5 * (1.0 - detail) * max(-log(across * sky.w), 0.0);
       let away = min(travelled + meet, max(travelled - log(sky.w), 0.0) + 3.0);
-      return color + through * mix(inside.background, paint, clearness(away, through, faint));
+      color += through * mix(inside.background, paint, clearness(away, through, faint));
+      through = 0.0;
+      break;
     }
 
     if (rim > 0.0) {
@@ -825,14 +837,16 @@ fn look(offset: vec2f) -> vec3f {
     travelled += passed;
     var clear = clearness(travelled, through, faint);
     // The width of the ray, for each unit of distance across it.
-    var thickness = inside.pixel / f32(inside.samples) * sinh(travelled);
+    var thickness = inside.pixel / f32(SAMPLES) * sinh(travelled);
     let line = mix(inside.foreground, vec3f(0.5), 0.3);
 
     var next = i32(steps[row + hit].face);
-    if (next < 0 && inside.reach == 0.0) {
+    if (next < 0 && !UNFINISHED) {
       // The face it is paired with hasn't been found, but the group doesn't look geometrically infinite, so
       // this isn't a wall. It is only fog, as what is behind it isn't known.
-      return color + through * inside.background;
+      color += through * inside.background;
+      through = 0.0;
+      break;
     }
     if (next < 0) {
       let plane = exits[row + hit];
@@ -850,7 +864,11 @@ fn look(offset: vec2f) -> vec3f {
       }
       let away = dot(plane, V);
       let core = covered(asinh(max(-edge, 0.0)), EDGE_RADIUS, thickness / clamp(away, 0.15, 1.0));
-      return color + through * mix(inside.background, mix(shadow * wall(away), line, core), clear);
+      travelled -= passed;
+      wallAt = passed;
+      wallAway = away;
+      wallLine = core;
+      break;
     }
 
     // On in the frame of the face.
@@ -897,7 +915,7 @@ fn look(offset: vec2f) -> vec3f {
       through *= 1.0 - tint;
       travelled += skipped;
       clear = clearness(travelled, through, faint);
-      thickness = inside.pixel / f32(inside.samples) * sinh(travelled);
+      thickness = inside.pixel / f32(SAMPLES) * sinh(travelled);
     }
     let plane = frames[next].plane;
     let X = 0.5 * (E + F);
@@ -966,15 +984,41 @@ fn look(offset: vec2f) -> vec3f {
       F = scale.y * atInfinity(behind);
     }
   }
+  if (wallAt >= 0.0) {
+    var paint = wall(wallAway);
+    // Signs are only looked for here, as that is a lot faster than for each piece of the ray. It misses
+    // the parts of them that are in front of something other than the wall, but they are nearly flat
+    // against it.
+    if (inside.signCount > 0u) {
+      // The same as above.
+      let toDomain = frames[frame].toDomain;
+      let e0 = act(toDomain, ahead);
+      let f0 = act(toDomain, behind);
+      let e = scale.x * dot(e0, e0);
+      let f = scale.y * dot(f0, f0);
+      let nearest = 0.5 * sqrt(e * f);
+      let begin = 0.5 * log(e / f);
+      let end = begin + wallAt;
+      let reached = 1.001 * nearest * cosh(min(max(abs(begin), abs(end)), 40.0));
+      let size = sqrt(2.0 * nearest);
+      let sign = meetSigns(normalize(e0) * size, normalize(f0) * size, begin, min(end, 40.0), inside.pixel / f32(SAMPLES), travelled - begin, reached);
+      if (sign.hit) {
+        return color + through * mix(inside.background, sign.color, clearness(travelled + sign.at - begin, through, faint));
+      }
+      paint *= sign.shadow;
+    }
+    paint = mix(paint, mix(inside.foreground, vec3f(0.5), 0.3), wallLine);
+    return color + through * mix(inside.background, paint, clearness(travelled + wallAt, through, faint));
+  }
   return color + through * inside.background;
 }
 
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
   var sum = vec3f(0.0);
-  let n = f32(inside.samples);
-  for (var i = 0u; i < inside.samples; i++) {
-    for (var j = 0u; j < inside.samples; j++) {
+  let n = f32(SAMPLES);
+  for (var i = 0u; i < SAMPLES; i++) {
+    for (var j = 0u; j < SAMPLES; j++) {
       let place = floor(position.xy) + (vec2f(f32(i), f32(j)) + 0.5) / n;
       let offset = (place - 0.5 * inside.viewport) * inside.pixel;
       sum += look(vec2f(offset.x, -offset.y));
