@@ -25,13 +25,18 @@ export type DomainRequest = {
   inside: boolean
 }
 
-// Finds a way to pinch the tubes of the quotient down to cusps.
-export type PinchRequest = {
-  kind: 'pinch'
+// The order matches build_path in wasm/src/lib.rs. The twists are along the loop of each generator.
+export const ACTIONS = ['pinch', 'simplify', 'twist 1', 'twist 2'] as const
+export type Action = typeof ACTIONS[number]
+
+// Finds how to change the matrices to do something to the group.
+export type ActionRequest = {
+  kind: 'action'
+  action: Action
   matrices: Float64Array
 }
 
-export type Request = TreeRequest | MoveRequest | DomainRequest | PinchRequest
+export type Request = TreeRequest | MoveRequest | DomainRequest | ActionRequest
 
 // The buffers hold GPU data; see wasm/src/tree.rs and wasm/src/domain.rs.
 export interface TreeResult {
@@ -53,16 +58,17 @@ export type MoveResult = Omit<TreeResult, 'kind' | 'edges'> & {
   edges: ArrayBuffer | undefined
 }
 
-export interface PinchResult {
-  kind: 'pinch'
+export interface ActionResult {
+  kind: 'action'
   // What it is for.
+  action: Action
   matrices: Float64Array
   // What to change the matrices to at each step, starting with those of the request. Empty if there is
-  // nothing to pinch.
+  // nothing to do. If there are only two, one isn't close to the other.
   path: Float64Array
 }
 
-export type Result = TreeResult | MoveResult | DomainResult | PinchResult
+export type Result = TreeResult | MoveResult | DomainResult | ActionResult
 
 // What is needed to draw the quotient from inside. The buffers hold GPU data, except for the last few; see
 // wasm/src/inside.rs.

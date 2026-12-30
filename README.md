@@ -34,7 +34,12 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
 - The animation buttons will animate the transformation of the graph by either of the given matrices.
 
-- 'Pinch tubes to cusps' moves the matrices smoothly until as many loops as possible in the quotient have shrunk to nothing, so that the tubes around them become cusps. For example, a Schottky group has three disjoint loops to pinch, and a quasifuchsian punctured torus group has one on each side, besides the cusp it has already. It keeps any cusps and relations there are. The group stays discrete on the way, which is checked at several places. The button then goes back again. It needs a group with a (finished) Dirichlet domain, and there is nothing to pinch if the quotient has finite volume or only cusps already.
+- The 'Action' dropdown changes the matrices. 'Undo' goes back, one action at a time, until they are changed in another way.
+    - 'Pinch tubes to cusps' moves the matrices smoothly until as many loops as possible in the quotient have shrunk to nothing, so that the tubes around them become cusps. For example, a Schottky group has three disjoint loops to pinch, and a quasifuchsian punctured torus group has one on each side, besides the cusp it has already. It keeps any cusps and relations there are.
+    - 'Twist along isometry 1' cuts the quotient along the loop of that isometry, turns one side around once, and glues it back. It ends at the same group, but with isometry 2 multiplied by isometry 1. This keeps the cusps, so it can't be done if the group can't change without losing one.
+    - 'Simplify generators' multiplies the generators by each other as long as that makes them shorter. The group stays the same.
+
+  The group stays discrete during the first two, which is checked at several places on the way. They need a group with a (finished) Dirichlet domain.
 
 - The text in the corner of the picture says whether a Dirichlet domain was found for the group. If one was, the group is discrete (up to rounding error), the limit set is accurate, and the type of the group is given:
     - 'Finite'.
@@ -68,6 +73,7 @@ A browser with WebGPU is needed.
 
 - `wasm/` is a Rust library, compiled to WebAssembly and run in web workers. It finds the vertices and edges of the graph, and a Dirichlet domain for the group. While the matrices change, a large graph is moved to fit them instead of being found again each time, and the new one is found in the background.
 - To pinch the quotient, `wasm/src/pinch.rs` tries sets of its shortest loops. For each it finds a path of matrices where the lengths of those loops go to 0, moving the entries as little as possible. It uses the first set for which the group still has a domain on the way, and has that many more cusps at the end.
+- A twist, in `wasm/src/twist.rs`, multiplies one generator by a power of the other that goes from 0 to 1. If the group stops being discrete on the way, it tries powers that are complex numbers.
 - `src/lib/gpu/` draws everything with WebGPU. Edges are sent as pairs of vertices, and the GPU chooses a level of detail and works out the geodesics. Animating only changes one matrix.
 - The limit set is worked out separately for each pixel, in `limit.wgsl`. The pixel's boundary point is moved into the Dirichlet domain by the elements that pair its faces, and nearby limit points are then moved back by the inverse of the same element. The distance to the nearest one says whether the pixel is on the limit set.
 - If that is too slow to do at full resolution in every frame, the limit set is also stored on a cube map in the background, and drawn from there while the view turns. Animating moves the stored picture by a Möbius map, which magnifies parts of it. So the limit set is also stored as it is at the end, and halfway if it moves far, and the closest of them is used. The exact method takes over when the view stops, and is also used up close, at a lower resolution if need be.

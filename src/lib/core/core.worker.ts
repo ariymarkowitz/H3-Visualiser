@@ -1,4 +1,4 @@
-import type { InsideResult, Request, Result } from './core'
+import { ACTIONS, type InsideResult, type Request, type Result } from './core'
 import { loadCore, type Core } from './wasm'
 
 const core = loadCore()
@@ -19,9 +19,9 @@ function run(core: Core, request: Request): Result {
   const count = request.matrices.length / 8
   const start = performance.now()
 
-  if (request.kind === 'pinch') {
-    core.build_path(count)
-    return { kind: 'pinch', matrices: request.matrices, path: new Float64Array(read(core.path_ptr(), 8 * core.path_len())) }
+  if (request.kind === 'action') {
+    core.build_path(count, ACTIONS.indexOf(request.action))
+    return { kind: 'action', action: request.action, matrices: request.matrices, path: new Float64Array(read(core.path_ptr(), 8 * core.path_len())) }
   }
 
   if (request.kind !== 'domain') {
@@ -74,7 +74,7 @@ function run(core: Core, request: Request): Result {
 }
 
 function buffers(result: Result): ArrayBuffer[] {
-  if (result.kind === 'pinch') return [result.path.buffer as ArrayBuffer]
+  if (result.kind === 'action') return [result.path.buffer as ArrayBuffer]
   if (result.kind !== 'domain') return [result.vertices, ...(result.edges ? [result.edges] : [])]
   return [result.steps, result.words, result.cancellations, result.grid, result.points, result.letters, result.outline, result.openings, result.cuts, result.faces, ...Object.values(result.inside ?? {})]
 }

@@ -6,6 +6,7 @@
 //! build function, then read its results through the pointer functions. Results
 //! are valid until the next build.
 
+pub mod actions;
 pub mod classify;
 pub mod cusps;
 pub mod discrete;
@@ -20,11 +21,14 @@ pub mod openings;
 pub mod pinch;
 pub mod ruler;
 pub mod signs;
+pub mod simplify;
 pub mod sky;
 pub mod tree;
+pub mod twist;
 pub mod walk;
 pub mod word;
 
+use actions::Action;
 use discrete::Proof;
 use domain::Domain;
 use frames::{Rows, Scene};
@@ -54,7 +58,7 @@ struct State {
     /// A line with the rough type of the group, then a line with the label and value of
     /// each detail, with a tab between. Empty if the type isn't known.
     class: String,
-    /// The groups on the way to one with more cusps, as the numbers of each in the order of the input.
+    /// The groups on the way through an action, as the numbers of each in the order of the input.
     path: Vec<f64>,
 }
 
@@ -238,11 +242,17 @@ pub extern "C" fn build_domain(count: usize, inside: bool) {
     })
 }
 
-/// Finds the way to pinch the tubes of the quotient down to cusps. The path is empty if there are none.
+/// Finds the way through an action: 0 to pinch, 1 to simplify, or 2 or 3 to twist along that generator. The path is
+/// empty if there is nothing to do.
 #[no_mangle]
-pub extern "C" fn build_path(count: usize) {
+pub extern "C" fn build_path(count: usize, action: usize) {
     with(|s| {
-        let path = pinch::pinch(&matrices(s, count));
+        let action = match action {
+            0 => Action::Pinch,
+            1 => Action::Simplify,
+            k => Action::Twist(k - 2),
+        };
+        let path = actions::run(action, &matrices(s, count));
         s.path = path.iter().flatten().flat_map(|m| m.0).flat_map(|z| [z.re, z.im]).collect();
     })
 }

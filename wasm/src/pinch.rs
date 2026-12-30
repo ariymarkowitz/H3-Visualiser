@@ -13,15 +13,13 @@
 //! relations, and the traces of the cusps there are already, and to change the traces of the loops as above.
 //! Those are polynomials in the entries, and out of everything that fits them it moves the entries the least.
 
+use crate::actions::STEPS;
 use crate::domain::*;
 use crate::math::*;
 use crate::word::Word;
 use std::{collections::HashSet, f64::consts::PI};
 
-/// How many groups there are on a path, after the first. There is no way to fill in between them, as a cusp
-/// would open up.
-pub const STEPS: usize = 480;
-/// The same when only looking for where it ends.
+/// How many steps to take when only looking for where it ends.
 const ROUGH_STEPS: usize = 48;
 /// Which of those to check.
 const CHECKS: [usize; 5] = [12, 24, 33, 39, 44];
@@ -45,7 +43,7 @@ fn norm(z: C) -> f64 {
 }
 
 /// Half the complex length of an element with this trace, which is 2 cosh of it. The real part isn't negative.
-fn half_length(trace: C) -> C {
+pub(crate) fn half_length(trace: C) -> C {
     let (z, one) = (trace.scale(0.5), c(1.0, 0.0));
     let e = z + (z - one).sqrt() * (z + one).sqrt();
     let l = c(norm(e).ln(), e.im.atan2(e.re));
@@ -286,7 +284,7 @@ fn relations(poly: &Polyhedron, active: &[Element]) -> Vec<Vec<u8>> {
 }
 
 /// For each cusp up to conjugacy, what fixes it.
-fn cusps(domain: &Domain) -> Vec<Vec<Vec<u8>>> {
+pub(crate) fn cusps(domain: &Domain) -> Vec<Vec<Vec<u8>>> {
     let mut seen: Vec<V3> = vec![];
     let mut out = vec![];
     for p in domain.poly.ideal_points(1e-7) {
@@ -408,24 +406,8 @@ fn subsets(from: usize, below: usize, count: usize) -> Vec<Vec<usize>> {
 }
 
 /// The groups on the way from this one to where as many of its tubes as possible are cusps, or none if there is
-/// nothing to pinch. Those start with the ones given, even if they don't have determinant 1.
-pub fn pinch(input: &[M]) -> Vec<Vec<M>> {
-    let Some(gens) = input.iter().map(M::normalized).collect::<Option<Vec<M>>>() else { return vec![] };
-    let tidy = |x: f64| if x.abs() < 1e-14 { 0.0 } else { x };
-    let mut path = find_path(&gens);
-    for step in &mut path {
-        for ((m, g), old) in step.iter_mut().zip(&gens).zip(input) {
-            let scale = if g.0 == old.0 { c(1.0, 0.0) } else { old.det().sqrt() };
-            m.0 = m.0.map(|z| z * scale).map(|z| c(tidy(z.re), tidy(z.im)));
-        }
-    }
-    if let Some(first) = path.first_mut() {
-        *first = input.to_vec();
-    }
-    path
-}
-
-fn find_path(gens: &[M]) -> Vec<Vec<M>> {
+/// nothing to pinch. The generators should have determinant 1.
+pub fn pinch(gens: &[M]) -> Vec<Vec<M>> {
     let domain = Domain::search(gens);
     if !domain.complete || domain.full {
         return vec![];

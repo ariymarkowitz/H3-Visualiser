@@ -10,7 +10,8 @@
   import { MAX_DEPTH, MIN_DEPTH, parseInitialState, serializeState } from './lib/urlState'
   import { examples, matchesExample } from './lib/examples'
   import { shareView, type View } from './lib/debug'
-  import { usePinch } from './lib/pinch.svelte'
+  import { useActions } from './lib/actions.svelte'
+  import type { Action } from './lib/core/core'
 
   let themeInput: string = $state(themes[0].name)
   $effect(() => setThemeByName(themeInput))
@@ -104,7 +105,20 @@
     animateIdx = animateIdx === i ? undefined : i
   }
 
-  const pinch = usePinch(() => gens, next => activeIdx.forEach((i, k) => matrices[i] = next[k]))
+  const actions = useActions(() => gens, next => activeIdx.forEach((i, k) => matrices[i] = next[k]))
+  let actionList: { action: Action; name: string; enabled: boolean }[] = $derived([
+    { action: 'pinch', name: 'Pinch tubes to cusps', enabled: !!status?.discrete },
+    { action: 'twist 1', name: 'Twist along isometry 1', enabled: !!status?.discrete && gens.length === 2 },
+    { action: 'twist 2', name: 'Twist along isometry 2', enabled: !!status?.discrete && gens.length === 2 },
+    { action: 'simplify', name: 'Simplify generators', enabled: !!status && !status.proof && gens.length === 2 },
+  ])
+
+  function act(select: HTMLSelectElement) {
+    const action = select.value as Action
+    select.value = ''
+    animateIdx = undefined
+    actions.start(action)
+  }
 
   let exampleName = $derived(examples.find(ex => matchesExample(ex, { matrices, showIso }))?.name ?? '')
 
@@ -211,11 +225,19 @@
       </select>
     </div>
     <div class="sidebar-row">
+      <label for="action">Action</label>
+      <select id="action" value="" disabled={actions.running} onchange={e => act(e.currentTarget)}>
+        <option value="" disabled hidden>{actions.message ?? 'Choose an action'}</option>
+        {#each actionList as { action, name, enabled } (action)}
+          <option value={action} disabled={!enabled}>{name}</option>
+        {/each}
+      </select>
       <button
-        onclick={() => { animateIdx = undefined; pinch.toggle() }}
-        disabled={!status?.discrete && pinch.label === 'Pinch tubes to cusps' || pinch.nothing}
+        class="undo"
+        disabled={!actions.running && !actions.canUndo}
+        onclick={() => { animateIdx = undefined; if (actions.running) actions.stop(); else actions.undo() }}
       >
-        {pinch.label}
+        {actions.running ? 'Stop' : 'Undo'}
       </button>
     </div>
     <div class="view-toggle" role="group" aria-label="View">
@@ -376,6 +398,11 @@ main {
     flex-direction: column;
     gap: var(--label-gap);
   }
+}
+
+.undo {
+  flex: none;
+  width: 4.5em;
 }
 
 .view-toggle {
