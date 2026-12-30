@@ -48,8 +48,9 @@ const MAX_ROUGH_ERROR: f64 = 1e-3;
 /// Limits on what is sent to the shader.
 const MAX_SHORTCUTS: usize = 100;
 const MAX_POINTS: usize = 64;
-/// How many limit points to choose those from.
-const MAX_CANDIDATES: usize = 2000;
+const MIN_POINTS: usize = 16;
+/// How many places to choose those from.
+const SAMPLES: usize = 300;
 /// If the group isn't discrete there is no true picture, so it is kept cheap. (The
 /// same goes for when there is too much rounding error to tell.)
 const MAX_ROUGH_FACES: usize = 20;
@@ -511,7 +512,7 @@ pub struct Domain {
     /// Faces of the domain, by increasing displacement, then shortcuts.
     pub steps: Vec<Step>,
     pub face_count: usize,
-    /// Spinors of limit points spread over the limit set.
+    /// Spinors of limit points. One of them is about as close as any to each point of D.
     pub points: Vec<[f32; 4]>,
     /// The change of base point: the domain is for base⁻¹ G base.
     pub base: [f32; 8],
@@ -792,25 +793,113 @@ fn cusp_elements(p: V3, active: &[Element]) -> Vec<(M, Word)> {
     found
 }
 
-/// Picks up to `max` spread out points, keeping the first `keep`.
-fn spread(points: &[Spinor], keep: usize, max: usize) -> Vec<Spinor> {
+/// Adds points until there are `count`, or they run out, each as far as possible from
+/// those already there.
+fn spread(out: &mut Vec<Spinor>, from: &[Spinor], count: usize) {
     let gap = |a: &Spinor, b: &Spinor| (a[0] * b[1] - a[1] * b[0]).norm_sq();
-    let mut out: Vec<Spinor> = vec![];
-    let mut gaps = vec![f64::INFINITY; points.len()];
-    for k in 0..max.min(points.len()) {
-        let next = if k < keep {
-            k
-        } else {
-            (0..points.len()).max_by(|&a, &b| gaps[a].total_cmp(&gaps[b])).unwrap()
-        };
+    let mut gaps: Vec<f64> = from.iter().map(|p| out.iter().map(|q| gap(p, q)).fold(f64::INFINITY, f64::min)).collect();
+    while out.len() < count {
+        let Some(next) = (0..from.len()).max_by(|&a, &b| gaps[a].total_cmp(&gaps[b])) else { break };
         if gaps[next] < 1e-12 {
-            if k < keep { continue } else { break }
+            break;
         }
-        out.push(points[next]);
-        for (g, p) in gaps.iter_mut().zip(points) {
-            *g = g.min(gap(p, &points[next]));
+        out.push(from[next]);
+        for (g, p) in gaps.iter_mut().zip(from) {
+            *g = g.min(gap(p, &from[next]));
         }
     }
+}
+
+/// A point u of the sphere, moved into D as the shader does it: s = γu.
+struct Sample {
+    s: Spinor,
+    /// γ⁻¹.
+    back: M,
+}
+
+impl Sample {
+    /// None if it takes too long, as it always does for limit points.
+    fn new(u: V3, faces: &[(f64, V3, M)]) -> Option<Sample> {
+        let (mut s, mut g) = (from_sphere(u), M::ID);
+        for _ in 0..200 {
+            s = unit(s);
+            let v = to_sphere(s);
+            let (least, back) =
+                faces.iter().map(|(t, w, back)| (t - dot(*w, v), back)).min_by(|a, b| a.0.total_cmp(&b.0))?;
+            if least >= 1.0 - 1e-9 {
+                return Some(Sample { s, back: g.inv() });
+            }
+            s = back.apply(s);
+            g = back.mul(&g);
+        }
+        None
+    }
+
+    /// The squared distance from u to γ⁻¹t, times something that only depends on u.
+    fn distance(&self, t: &Spinor) -> f64 {
+        (self.s[0] * t[1] - self.s[1] * t[0]).norm_sq() / norm_sq(self.back.apply(*t))
+    }
+}
+
+/// Limit points for the shader to measure from. The first few given are always kept.
+///
+/// The shader takes the distance from u to the limit set to be that to the nearest γ⁻¹t,
+/// where t is one of these points. So they are chosen to make that right for a sample of
+/// points u: each time, whichever is the most wrong gets its nearest limit point.
+fn choose_points(fixed: Vec<Spinor>, keep: usize, active: &[Element], samples: usize) -> Vec<Spinor> {
+    // More limit points. Those that matter most are just past the faces of D, so all
+    // the faces get some.
+    let mut all = fixed;
+    if active.len() <= 20 {
+        for a in active {
+            all.extend(active.iter().flat_map(|b| a.m.mul(&b.m).limit_points()));
+        }
+    }
+    let mut few = vec![];
+    spread(&mut few, &all, 16);
+    for a in active {
+        all.extend(few.iter().map(|&t| unit(a.m.apply(t))));
+    }
+
+    let mut out = vec![];
+    spread(&mut out, &all[..keep], MAX_POINTS / 2);
+    let faces: Vec<(f64, V3, M)> = active
+        .iter()
+        .map(|e| {
+            let (t, v) = e.m.orbit_point();
+            (t, v, e.m.inv())
+        })
+        .collect();
+    let samples: Vec<Sample> = (0..samples)
+        .filter_map(|i| {
+            // Evenly spread on the sphere, along a spiral.
+            let z = 1.0 - (2 * i + 1) as f64 / samples as f64;
+            let (y, x) = (i as f64 * PI * (3.0 - 5f64.sqrt())).sin_cos();
+            let r = (1.0 - z * z).sqrt();
+            Sample::new([r * x, r * y, z], &faces)
+        })
+        .collect();
+    if !all.is_empty() {
+        // For each sample, its nearest limit point, and how far that and the nearest
+        // one chosen are.
+        let mut found: Vec<(f64, &Spinor, f64)> = samples
+            .iter()
+            .map(|p| {
+                let (d, t) = all.iter().map(|t| (p.distance(t), t)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+                (d, t, out.iter().map(|t| p.distance(t)).fold(f64::INFINITY, f64::min))
+            })
+            .collect();
+        while out.len() < MAX_POINTS {
+            let worst = found.iter().max_by(|a, b| (a.2 / a.0).total_cmp(&(b.2 / b.0)));
+            let Some(&(_, &t, _)) = worst.filter(|w| w.2 > 1.05 * w.0) else { break };
+            out.push(t);
+            for (f, p) in found.iter_mut().zip(&samples) {
+                f.2 = f.2.min(p.distance(&t));
+            }
+        }
+    }
+    // Some more, for where there were no samples.
+    spread(&mut out, &all, MIN_POINTS);
     out
 }
 
@@ -891,8 +980,10 @@ impl Domain {
         let mut steps: Vec<Step> = active.iter().map(|e| Step::new(&e.m, &e.word)).collect();
         let face_count = steps.len();
 
-        // Limit points. The nearest one matters most close to a cusp of D, so
-        // those are always kept.
+        let full = complete && poly.is_inside_ball();
+
+        // Limit points. A cusp of D is the nearest one to the part of D around it, however
+        // close, so those are always kept.
         let mut points: Vec<Spinor> = vec![];
         let mut shortcuts: Vec<(M, Word)> = vec![];
         for p in poly.ideal_points(1e-7) {
@@ -906,23 +997,7 @@ impl Domain {
         for a in &active {
             points.extend(a.m.limit_points());
         }
-        'products: for a in &active {
-            for b in &active {
-                points.extend(a.m.mul(&b.m).limit_points());
-                if points.len() > MAX_CANDIDATES / 2 {
-                    break 'products;
-                }
-            }
-        }
-        // Then their images, a generation at a time.
-        let mut i = 0;
-        while i < points.len() && points.len() < MAX_CANDIDATES {
-            for a in active.iter().take(16) {
-                points.push(unit(a.m.apply(points[i])));
-            }
-            i += 1;
-        }
-        let points = spread(&points, cusp_count.min(32), MAX_POINTS);
+        let points = choose_points(points, cusp_count, &active, if full { 0 } else { SAMPLES });
 
         // Near the fixed point of a (nearly) parabolic element, reaching D takes
         // many repeats of it. Its powers do that in few steps.
@@ -961,7 +1036,7 @@ impl Domain {
                 .collect(),
             base: pack(&base),
             complete,
-            full: complete && poly.is_inside_ball(),
+            full,
             cusp_count,
             outline: if !rough && !bad_base { poly.outline() } else { vec![] },
             proof: None,

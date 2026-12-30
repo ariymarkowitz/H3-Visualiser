@@ -8,7 +8,8 @@
 //
 // Known limit points L near D are then pulled back: γ⁻¹L is a limit point close to
 // z, and the distance to the nearest of them is the pixel's distance to the limit
-// set. It is exact for that limit point, however far in the view is zoomed.
+// set. It is exact for that limit point, however far in the view is zoomed. The points
+// L are chosen in wasm/src/domain.rs so that one of them is about the nearest there is.
 //
 // Points are spinors: a unit vector (z, w) in ℂ² for the boundary point z / w.
 
@@ -169,19 +170,16 @@ fn locate(u: vec3f, footprint: f32) -> Address {
   // The chordal distance between spinors s and t is 2 |s ∧ t| / (|s| |t|), and
   // the wedge product is unchanged by γ.
   let back = inverse(product);
-  // Squared distances, before scaling, at which a pixel is certainly on the limit
-  // set, and at which it is too far from it to matter.
-  let unit = footprint * footprint / (4.0 * shrink);
-  let covered = 0.04 * unit;
-  let remote = 1.6e5 * unit;
+  // The squared distance, before scaling, at which a pixel is certainly on the limit
+  // set.
+  let covered = 0.01 * footprint * footprint / shrink;
   var nearest = 1e9;
   for (var i = 0u; i < limit.pointCount; i++) {
     let t = points[i];
     let wedge = cmul(s.xy, t.zw) - cmul(s.zw, t.xy);
     let pulled = apply(back, t);
     nearest = min(nearest, dot(wedge, wedge) / dot(pulled, pulled));
-    // The points are ordered so that any first few of them are well spread.
-    if (nearest < covered || (i == 15u && nearest > remote)) { break; }
+    if (nearest < covered) { break; }
   }
   out.distance = 2.0 * sqrt(nearest * shrink);
   return out;

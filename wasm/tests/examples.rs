@@ -62,6 +62,12 @@ fn grandma(ta: C, tb: C) -> [M; 2] {
 /// The shader's algorithm in the shader's precision. Returns the estimated
 /// chordal distance from u to the limit set, and the number of steps.
 fn limit_distance(d: &Domain, u: V3, eps: f32) -> (f64, usize) {
+    let (distance, picks, _) = locate(d, u, eps);
+    (distance, picks.len())
+}
+
+/// The estimated distance, the steps taken, and one over the derivative of their product.
+fn locate(d: &Domain, u: V3, eps: f32) -> (f64, Vec<usize>, f32) {
     type C2 = [f32; 2];
     let mul = |a: C2, b: C2| -> C2 { [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]] };
     let add = |a: C2, b: C2| -> C2 { [a[0] + b[0], a[1] + b[1]] };
@@ -79,12 +85,12 @@ fn limit_distance(d: &Domain, u: V3, eps: f32) -> (f64, usize) {
     let mut g = inv(&d.base);
     let mut s = app(&g, [[s0[0].re as f32, s0[0].im as f32], [s0[1].re as f32, s0[1].im as f32]]);
     let mut lambda = 1.0f32;
-    let mut k = 0;
+    let mut picks = vec![];
     loop {
         let l = n2(s);
         lambda *= l;
         s = s.map(|z| z.map(|x| x / l.sqrt()));
-        if lambda < eps || k == 96 {
+        if lambda < eps || picks.len() == 96 {
             break;
         }
         let z = mul(s[0], [s[1][0], -s[1][1]]);
@@ -103,7 +109,7 @@ fn limit_distance(d: &Domain, u: V3, eps: f32) -> (f64, usize) {
             Some((i, l)) if l < 0.9999 => {
                 s = app(&d.steps[i].m, s);
                 g = mmul(&d.steps[i].m, &g);
-                k += 1;
+                picks.push(i);
             }
             _ => break,
         }
@@ -115,7 +121,7 @@ fn limit_distance(d: &Domain, u: V3, eps: f32) -> (f64, usize) {
         let w = add(mul(s[0], t[1]), mul([-s[1][0], -s[1][1]], t[0]));
         best = best.min((w[0] * w[0] + w[1] * w[1]) * lambda / n2(app(&gi, t)));
     }
-    (2.0 * (best as f64).sqrt(), k)
+    (2.0 * (best as f64).sqrt(), picks, lambda)
 }
 
 /// Evenly spread points on the sphere.
@@ -163,6 +169,44 @@ fn domains_close_up() {
             assert_eq!(d.complete, complete, "{name}");
             assert_eq!(d.full, full, "{name}");
         }
+    }
+}
+
+/// The distances drawn should be about right close to the edge, where the domain has many
+/// faces and the gaps in the limit set are small.
+#[test]
+fn distances_near_the_edge() {
+    let riley = |x: f64, y: f64| [m([r(1.), r(1.), r(0.), r(1.)]), m([r(1.), r(0.), (x, y), r(1.)])];
+    for (name, g) in [("two parabolics", riley(1.51, -1.167)), ("nearer the edge", riley(1.51, -1.16669)), ("at the edge", riley(1.51, -1.16668928))] {
+        let d = Domain::build(&g);
+        // Whether a point is within a tenth of a pixel of the limit set, which doesn't
+        // depend on the points chosen: the derivative says so.
+        let on_limit_set = |u: V3| locate(&d, u, 0.1 * PIXEL as f32).2 < 0.1 * PIXEL as f32;
+        let mut ratios: Vec<f64> = vec![];
+        for u in sphere(1500) {
+            let (got, _) = limit_distance(&d, u, EPS);
+            if got < PIXEL {
+                continue;
+            }
+            // Looks on larger and larger circles for a limit point.
+            let e1 = cross(u, [0.3, 0.5, 0.81]);
+            let e1 = scale(e1, 1.0 / dot(e1, e1).sqrt());
+            let e2 = cross(u, e1);
+            let mut radius = 0.25 * PIXEL;
+            let found = |radius: f64| (0..48).any(|k| {
+                let (y, x) = (k as f64 * PI / 24.0 + radius * 977.0).sin_cos();
+                let v = [0, 1, 2].map(|i| u[i] + radius * (x * e1[i] + y * e2[i]));
+                on_limit_set(scale(v, 1.0 / dot(v, v).sqrt()))
+            });
+            while radius < 1.0 && !found(radius) {
+                radius *= 1.15;
+            }
+            ratios.push(got / radius);
+        }
+        ratios.sort_by(f64::total_cmp);
+        let at = |q: f64| ratios[(q * (ratios.len() - 1) as f64) as usize];
+        println!("distances {name}: {} points; {} in gaps, drawn/found {:.2} in the middle, {:.2} at 90%, {:.2} at most", d.points.len(), ratios.len(), at(0.5), at(0.9), at(1.0));
+        assert!(at(0.5) < 1.15 && at(0.9) < 1.5, "{name}");
     }
 }
 
