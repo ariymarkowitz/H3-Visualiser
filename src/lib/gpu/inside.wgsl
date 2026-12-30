@@ -783,6 +783,11 @@ fn look(offset: vec2f) -> vec3f {
     let line = mix(inside.foreground, vec3f(0.5), 0.3);
 
     var next = i32(steps[row + hit].face);
+    if (next < 0 && inside.reach == 0.0) {
+      // The face it is paired with hasn't been found, but the group doesn't look geometrically infinite, so
+      // this isn't a wall. It is only fog, as what is behind it isn't known.
+      return color + through * inside.background;
+    }
     if (next < 0) {
       let plane = exits[row + hit];
       let size = inverseSqrt(w * (2.0 - w));

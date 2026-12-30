@@ -603,8 +603,8 @@ fn word_errors_are_bounded() {
 #[test]
 fn unfinished_domains_match_their_neighbours() {
     let g = |x: f64, y: f64| [m([r(1.), r(1.), r(0.), r(1.)]), m([r(1.), r(0.), (x, y), r(1.)])];
-    for (finite, unfinished, y) in [(1.93012171, 1.9301217, 0.8), (2.3755468441, 2.3755468437, 0.58), (1.5713262107, 1.5713262103, 1.06)] {
-        let [a, b] = [finite, unfinished].map(|x| Domain::build(&g(x, y)));
+    for (x, y) in [(0.9, -1.3197948033735152), (1.3, -1.2301532616466284), (1.51, -1.1666892774403097)] {
+        let [a, b] = [y - 1e-9, y].map(|y| Domain::build(&g(x, y)));
         println!("neighbours: {} and {} faces, leaving {:.2}% and {:.2}%", a.face_count, b.face_count, left_over(&a), left_over(&b));
         assert!(a.complete && !b.complete && b.guess.is_some());
         assert!((left_over(&a) - left_over(&b)).abs() < 0.05);
@@ -664,9 +664,13 @@ fn scrambled_generators() {
                     assert!(same, "{name} {a:?}");
                 }
             }
-            assert!(plain.complete || !d.complete, "{name} {h:?}");
+            // The golden example is only given to 10 decimal places. In exact arithmetic, only 61 of its simple
+            // closed curves have small traces, so that group is geometrically finite, and it is right to find a
+            // domain.
+            let found = name == "golden" && d.complete;
+            assert!(plain.complete || !d.complete || found, "{name} {h:?}");
             imprecise[bin] += d.imprecise as usize;
-            same[bin] += (!d.imprecise && d.complete == plain.complete && (left_over(&d) - left_over(&plain)).abs() < 0.5) as usize;
+            same[bin] += (!d.imprecise && (d.complete == plain.complete || found) && (left_over(&d) - left_over(&plain)).abs() < 0.5) as usize;
         }
         println!("{name:13} scrambled, by size: {count:?} groups, {same:?} with the same result, {imprecise:?} too imprecise, {class:?} with the same class");
         assert!(same[0] == count[0], "{name}");
@@ -816,6 +820,11 @@ fn edges_look_infinite() {
     let riley = |z: C| [m([r(1.), r(1.), r(0.), r(1.)]), M([c(1., 0.), c(0., 0.), z, c(1., 0.)])];
     // This has 94 faces.
     assert!(Domain::build(&riley(c(1.51, -1.1671724135))).complete);
+    // These have more, and are within 1e-6 of ones that aren't discrete. In exact arithmetic, only a few of
+    // their simple closed curves have small traces, so they are geometrically finite.
+    for (x, y) in [(1.74, 0.9107182), (1.9301217, 0.8), (2.3755468437, 0.58), (1.5713262103, 1.06)] {
+        assert!(Domain::build(&riley(c(x, y))).complete, "{x} {y}");
+    }
     let mut paths: Vec<(&str, Box<dyn Fn(f64) -> [M; 2] + Send>)> = vec![];
     for x in [0.2, 0.9, 1.3, 1.51, 2.3, 3.1] {
         paths.push(("two parabolics", Box::new(move |t| riley(c(x, -4. + 4. * t)))));
@@ -854,8 +863,9 @@ fn edges_look_infinite() {
         let &Some((guess, proof, faces, before, ms)) = result else { panic!("{name} has no edge") };
         println!("edge of {name}: {guess:?}, {faces} faces, after a domain with {before}, {ms:.0} ms");
         assert!(proof.is_none() && guess.is_some(), "{name}");
-        // For punctured torus groups the traces can still show that it is finite.
-        assert!(guess != Some(Guess::GeometricallyFinite) || ["maskit", "punctured torus"].contains(name), "{name}");
+        // For punctured torus groups the traces can still show that it is finite. It is also finite if it was only
+        // the limit on faces that stopped the search.
+        assert!(guess != Some(Guess::GeometricallyFinite) || ["maskit", "punctured torus"].contains(name) || faces > 250, "{name}");
     }
 }
 
@@ -1206,4 +1216,48 @@ fn moved_trees_match_new_ones() {
     tree.build(&schottky(), 5, 0.0, 10_000);
     assert_eq!(tree.move_to(&[schottky()[0], M::ID]), None);
     assert_eq!(tree.move_to(&[schottky()[0]]), None);
+}
+
+/// The places drawn as unfinished should be there exactly when the group is said to look geometrically
+/// infinite.
+#[test]
+fn walls_match_the_guess() {
+    let riley = |x: f64, y: f64| [m([r(1.), r(1.), r(0.), r(1.)]), m([r(1.), r(0.), (x, y), r(1.)])];
+    let maskit = |x: f64, y: f64| [M([c(0., -1.) * c(x, y), c(0., -1.), c(0., -1.), c(0., 0.)]), m([r(1.), r(2.), r(0.), r(1.)])];
+    let check = |g: [M; 2]| {
+        let d = Domain::build(&g);
+        let walls = !d.cuts.is_empty() || d.openings.iter().any(|o| o.unfinished[0] > 0.);
+        let infinite = d.guess.is_some_and(Guess::is_infinite);
+        assert_eq!(walls, infinite, "{g:?}");
+        assert!(!(d.complete && infinite));
+        (d.complete, infinite, d.guess == Some(Guess::GeometricallyFinite))
+    };
+    assert!(check(fibre()).1 && check(golden()).1);
+    let mut paths: Vec<Box<dyn Fn(f64) -> [M; 2] + Send + Sync>> = vec![];
+    for k in 0..8 {
+        paths.push(Box::new(move |t| riley(0.13 + 0.434 * k as f64, -4. + 4. * t)));
+        paths.push(Box::new(move |t| maskit(0.03 + 0.122 * k as f64, 3. - 2. * t)));
+    }
+    let results: Vec<[usize; 2]> = std::thread::scope(|s| {
+        let threads: Vec<_> = paths.iter().map(|f| s.spawn(move || {
+            let Some(k) = (1..=50).find(|&k| !check(f(k as f64 / 50.)).0) else { return [0; 2] };
+            let (mut inside, mut outside) = ((k - 1) as f64 / 50., k as f64 / 50.);
+            let mut counts = [0; 2];
+            while outside - inside > 1e-11 {
+                let middle = (inside + outside) / 2.;
+                let (complete, infinite, finite) = check(f(middle));
+                counts = [counts[0] + infinite as usize, counts[1] + finite as usize];
+                if complete { inside = middle } else { outside = middle }
+            }
+            for step in [1e-11, 1e-10, 1e-9, 1e-8] {
+                let (_, infinite, finite) = check(f(outside + step));
+                counts = [counts[0] + infinite as usize, counts[1] + finite as usize];
+            }
+            counts
+        })).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let [infinite, finite] = [0, 1].map(|i| results.iter().map(|r| r[i]).sum::<usize>());
+    println!("near the edge, {infinite} look infinite and {finite} look finite without a domain");
+    assert!(infinite > 0 && finite > 0);
 }

@@ -281,8 +281,10 @@ export class InsideView {
     })
     this.#openings = new Float32Array(domain.openings)
     this.#unfinished = domain.unfinished
-    this.#reach = domain.complete ? 0 : Math.max(MIN_REACH, ...this.#walls.map(w => Math.asinh(w[3])))
-    this.#signs = domain.complete ? [] : findSigns(this.#faces.map(f => f.normal), this.#walls, this.#openings, this.#unfinished, this.#reach)
+    // Only a group that looks geometrically infinite has unfinished places.
+    const infinite = this.#unfinished > 0 || this.#walls.length > 0
+    this.#reach = infinite ? Math.max(MIN_REACH, ...this.#walls.map(w => Math.asinh(w[3]))) : 0
+    this.#signs = !infinite ? [] : findSigns(this.#faces.map(f => f.normal), this.#walls, this.#openings, this.#unfinished, this.#reach)
     // The domain's middle can move when the group changes, but the camera stays where it was.
     if (this.#base && drag === this.#drag) this.#pose = compose(lorentz(mnormalize(mmul(minv(base), this.#base))), this.#pose)
     this.#base = base

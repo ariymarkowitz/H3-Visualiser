@@ -108,6 +108,9 @@ function hue(h: number): RGB {
 
 // How far a face can be from where its pair goes, from rounding.
 const PAIR_EPS = 1e-4
+// The same if the domain isn't finished, but the group doesn't look geometrically infinite. Then it can have
+// several copies of a face very close to each other, which count as one, so that they have pairs.
+const ROUGH_PAIR_EPS = 1e-3
 
 // The faces of a domain. If it isn't finished, they are those found so far.
 export function readFaces(domain: DomainResult): Face[] {
@@ -131,9 +134,11 @@ export function readFaces(domain: DomainResult): Face[] {
     const word = firstWord(own, read(inverseAt, known >>> 16))
     return { normal: times([x, y, z, rise], 1 / Math.sqrt(2 * rise)), element, pairing, word, first: own === word }
   })
+  const infinite = domain.unfinished > 0 || domain.cuts.byteLength > 0
+  const eps = infinite ? PAIR_EPS : ROUGH_PAIR_EPS
   // Rounding error can give the same face twice if the domain isn't finished.
   const near = (a: Point, b: Point, eps: number) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 + (a[3] - b[3]) ** 2 < (eps * a[3]) ** 2 + eps ** 2
-  const faces = domain.complete ? found : found.filter((f, i) => !found.slice(0, i).some(g => near(f.normal, g.normal, PAIR_EPS)))
+  const faces = domain.complete ? found : found.filter((f, i) => !found.slice(0, i).some(g => near(f.normal, g.normal, eps)))
   // If the isometries have relations, paired faces can be found by different words.
   const paired = faces.map(face => {
     // The paired face is where the outside of this one goes.
@@ -143,7 +148,7 @@ export function readFaces(domain: DomainResult): Face[] {
       const off = (n[0] - x) ** 2 + (n[1] - y) ** 2 + (n[2] - z) ** 2 + (n[3] - t) ** 2
       if (off < least) [best, least] = [j, off]
     })
-    return domain.complete || least < PAIR_EPS ** 2 * (x * x + y * y + z * z) ? best : -1
+    return domain.complete || least < eps ** 2 * (x * x + y * y + z * z) ? best : -1
   })
   const words = faces.map((face, i) => (paired[i] < 0 ? face.word : firstWord(face.word, faces[paired[i]].word)))
   const own = faces.map((face, i) => face.first && face.word === words[i])

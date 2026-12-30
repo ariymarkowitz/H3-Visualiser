@@ -27,6 +27,9 @@ const PLANE_EPS: f64 = 1e-10;
 /// Faces that only just reach into the ball are treated as missing it. Faces
 /// through an ideal vertex touch the ball there without cutting it.
 const BALL_EPS: f64 = 1e-8;
+/// How far the other face at an edge can be from it, going around the edge. Rounding errors add up on
+/// the way, and are bigger for groups with many faces. The way still has to end at the identity.
+const EDGE_EPS: f64 = 1e-6;
 /// Elements moving the origin less than this mean the origin is a bad base point.
 const MIN_COSH: f64 = 1.0 + 2e-4;
 /// Geometrically finite groups can have any number of faces, but only have more than this
@@ -375,10 +378,14 @@ impl Polyhedron {
                     }
                     let back = cross.m.inv();
                     x = act_klein(&back, x);
-                    let next = active.iter().find(|e| (dot(e.n, x) - e.off).abs() < 1e-7 && !e.m.same(&back, 1e-6));
+                    let next = active
+                        .iter()
+                        .filter(|e| !e.m.same(&back, 1e-6))
+                        .map(|e| ((dot(e.n, x) - e.off).abs(), e))
+                        .min_by(|a, b| a.0.total_cmp(&b.0));
                     match next {
-                        Some(e) => cross = e,
-                        None => return Edges::Unknown,
+                        Some((distance, e)) if distance < EDGE_EPS => cross = e,
+                        _ => return Edges::Unknown,
                     }
                 }
                 if !closed {
@@ -1101,13 +1108,23 @@ impl Domain {
         // One of each pair of inverses.
         let pair: Vec<Approx> = plain.iter().step_by(2).copied().collect();
         let class = closure.complete.then(|| classify(&closure.poly, &closure.active, &pair, closure.poly.is_inside_ball()));
-        let guess = if undecided {
-            let faces: Vec<(f64, V3)> = closure.active.iter().map(|e| e.m.orbit_point()).collect();
-            guess(&pair, &faces)
-        } else {
-            None
-        };
-        Domain { class, guess, ..Domain::from_closure(closure, base.m, false) }
+        let faces: Vec<(f64, V3)> = closure.active.iter().map(|e| e.m.orbit_point()).collect();
+        let mut domain = Domain { class, ..Domain::from_closure(closure, base.m, false) };
+        if undecided {
+            // If nothing is missing, it is only rounding errors or the limit on faces that stopped the
+            // search. Those without an arc have more than 1 there.
+            let fits = domain.cuts.is_empty() && domain.openings.iter().all(|o| o.unfinished[0] == 0.0);
+            let is_open = domain.openings.iter().any(|o| o.arc[3] <= 1.0);
+            domain.guess = if fits { Some(Guess::GeometricallyFinite) } else { guess(&pair, &faces, is_open) };
+        }
+        // The places that are drawn as unfinished are where it looks geometrically infinite, so there are some
+        // exactly when that is the guess. Otherwise what is missing is too small to matter, or there may not
+        // be a domain at all.
+        if !domain.guess.is_some_and(Guess::is_infinite) {
+            domain.cuts.clear();
+            domain.openings.iter_mut().for_each(|o| o.unfinished[0] = 0.0);
+        }
+        domain
     }
 
     fn from_closure(Closure { poly, mut active, complete, bad_base, .. }: Closure, base: M, rough: bool) -> Domain {

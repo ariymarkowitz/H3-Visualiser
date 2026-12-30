@@ -34,6 +34,12 @@ pub enum Guess {
     GeometricallyInfinite,
 }
 
+impl Guess {
+    pub fn is_infinite(self) -> bool {
+        self != Guess::GeometricallyFinite
+    }
+}
+
 /// Traces up to this count as small.
 const SMALL: f64 = 4.0;
 /// How far to follow the paths, if the traces are accurate enough for that.
@@ -127,8 +133,9 @@ fn looks_full(half: f64, all: f64) -> Option<bool> {
 }
 
 /// The generators should be short, and the faces given by (T, V) for the orbit points
-/// they come from, nearest first.
-pub fn guess(gens: &[Approx], faces: &[(f64, V3)]) -> Option<Guess> {
+/// they come from, nearest first. `is_open` is whether they leave any of the sphere, which can be too
+/// little of it to find by trying points.
+pub fn guess(gens: &[Approx], faces: &[(f64, V3)], is_open: bool) -> Option<Guess> {
     const POINTS: usize = 20_000;
     let (mut half, mut all) = (0, 0);
     for i in 0..POINTS {
@@ -148,7 +155,7 @@ pub fn guess(gens: &[Approx], faces: &[(f64, V3)]) -> Option<Guess> {
         [a, b] => degenerate_ends(a, b),
         _ => None,
     };
-    if all == 0 {
+    if all == 0 && !is_open {
         return None;
     }
     Some(match (torus, full) {
