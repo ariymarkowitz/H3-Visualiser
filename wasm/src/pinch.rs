@@ -62,7 +62,7 @@ enum Part {
 
 /// That part of the product of a word has to have some value.
 #[derive(Clone)]
-struct Equation {
+pub(crate) struct Equation {
     word: Vec<u8>,
     part: Part,
 }
@@ -82,7 +82,7 @@ fn product(letters: &[M], word: &[u8]) -> M {
 }
 
 impl Equation {
-    fn row(&self, gens: &[M]) -> Row {
+    pub(crate) fn row(&self, gens: &[M]) -> Row {
         let letters = letters(gens);
         let mut after = vec![M::ID; self.word.len() + 1];
         for (i, &x) in self.word.iter().enumerate().rev() {
@@ -114,7 +114,7 @@ impl Equation {
     }
 }
 
-fn det_row(gens: &[M], k: usize) -> Row {
+pub(crate) fn det_row(gens: &[M], k: usize) -> Row {
     let mut out = vec![ZERO; 4 * gens.len()];
     let [a, b, c, d] = gens[k].0;
     out[4 * k..4 * k + 4].copy_from_slice(&[d, -c, -b, a]);
@@ -123,15 +123,15 @@ fn det_row(gens: &[M], k: usize) -> Row {
 
 /// Rows at right angles to each other, with each of the ones given in terms of them.
 #[derive(Default)]
-struct Basis {
-    rows: Vec<Vec<C>>,
+pub(crate) struct Basis {
+    pub(crate) rows: Vec<Vec<C>>,
     /// What is wanted for each of those.
     want: Vec<C>,
 }
 
 impl Basis {
     /// Adds a row and how much its value should change. False if it depends on the others.
-    fn add(&mut self, row: &[C], change: C) -> bool {
+    pub(crate) fn add(&mut self, row: &[C], change: C) -> bool {
         let size = |v: &[C]| v.iter().map(|z| z.norm_sq()).sum::<f64>().sqrt();
         let (mut v, mut want) = (row.to_vec(), change);
         // Twice, as the first time leaves rounding errors.
@@ -163,7 +163,7 @@ impl Basis {
 }
 
 /// Moves the generators as little as possible so that their determinants are 1 and the equations have these values.
-fn solve(gens: &[M], equations: &[Equation], values: &[C]) -> Option<Vec<M>> {
+pub(crate) fn solve(gens: &[M], equations: &[Equation], values: &[C]) -> Option<Vec<M>> {
     let mut out = gens.to_vec();
     let mut last = f64::INFINITY;
     for _ in 0..30 {
@@ -197,9 +197,9 @@ fn solve(gens: &[M], equations: &[Equation], values: &[C]) -> Option<Vec<M>> {
 
 /// A loop to pinch, and what half its length goes to, which is 0 or half a turn.
 #[derive(Clone)]
-struct Loop {
+pub(crate) struct Loop {
     word: Vec<u8>,
-    from: C,
+    pub(crate) from: C,
     to: C,
     /// How far it turns on the way that it wouldn't have to.
     bend: f64,
@@ -215,13 +215,13 @@ impl Loop {
 }
 
 /// What stays the same on the way.
-struct Kept {
-    equations: Vec<Equation>,
-    values: Vec<C>,
+pub(crate) struct Kept {
+    pub(crate) equations: Vec<Equation>,
+    pub(crate) values: Vec<C>,
 }
 
 impl Kept {
-    fn new(domain: &Domain, gens: &[M]) -> Kept {
+    pub(crate) fn new(domain: &Domain, gens: &[M]) -> Kept {
         let mut kept = Kept { equations: vec![], values: vec![] };
         let mut basis = Basis::default();
         for k in 0..gens.len() {
@@ -351,7 +351,7 @@ fn conjugates(m: &M, faces: &[Element]) -> Vec<M> {
 }
 
 /// The shortest loops in the quotient, in order.
-fn short_loops(domain: &Domain, gens: &[M]) -> Vec<Loop> {
+pub(crate) fn short_loops(domain: &Domain, gens: &[M]) -> Vec<Loop> {
     let mut seen: HashSet<Vec<u8>> = HashSet::new();
     let mut words: HashSet<Vec<u8>> = HashSet::new();
     let mut loops: Vec<(Loop, M)> = vec![];

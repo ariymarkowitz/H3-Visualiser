@@ -11,6 +11,7 @@ pub mod classify;
 pub mod cusps;
 pub mod discrete;
 pub mod domain;
+pub mod drop;
 pub mod faces;
 pub mod frames;
 pub mod guess;
@@ -242,15 +243,16 @@ pub extern "C" fn build_domain(count: usize, inside: bool) {
     })
 }
 
-/// Finds the way through an action: 0 to pinch, 1 to simplify, or 2 or 3 to twist along that generator. The path is
-/// empty if there is nothing to do.
+/// Finds the way through an action: 0 to pinch, 1 to simplify, 2 to go to a geometrically infinite group, or
+/// 3 or 4 to twist along that generator. The path is empty if there is nothing to do.
 #[no_mangle]
 pub extern "C" fn build_path(count: usize, action: usize) {
     with(|s| {
         let action = match action {
             0 => Action::Pinch,
             1 => Action::Simplify,
-            k => Action::Twist(k - 2),
+            2 => Action::Drop,
+            k => Action::Twist(k - 3),
         };
         let path = actions::run(action, &matrices(s, count));
         s.path = path.iter().flatten().flat_map(|m| m.0).flat_map(|z| [z.re, z.im]).collect();

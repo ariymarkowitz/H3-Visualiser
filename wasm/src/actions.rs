@@ -1,7 +1,7 @@
 //! Things to do to a group, each given as the groups on the way.
 
 use crate::math::*;
-use crate::{pinch::pinch, simplify::simplify, twist::twist};
+use crate::{drop::drop, pinch::pinch, simplify::simplify, twist::twist};
 
 /// How many groups there are on a path, after the first. There is no way to fill in between them, as a cusp
 /// would open up.
@@ -13,6 +13,8 @@ pub enum Action {
     Pinch,
     /// Turns the quotient once around the loop of this generator.
     Twist(usize),
+    /// Goes to a geometrically infinite group close to this one.
+    Drop,
     /// Finds shorter generators of the same group.
     Simplify,
 }
@@ -24,6 +26,7 @@ pub fn run(action: Action, input: &[M]) -> Vec<Vec<M>> {
     let mut path = match action {
         Action::Pinch => pinch(&gens),
         Action::Twist(k) => twist(&gens, k),
+        Action::Drop => drop(&gens),
         Action::Simplify => simplify(&gens),
     };
     let tidy = |x: f64| if x.abs() < 1e-14 { 0.0 } else { x };

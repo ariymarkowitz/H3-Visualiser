@@ -1533,3 +1533,46 @@ fn simplifying() {
     let end = run(Action::Simplify, &[one, one.mul(&one)]).pop().unwrap();
     assert!(end[0].same(&one, 1e-12) && end[1].is_identity(1e-12));
 }
+
+/// Dropping ends at a group that looks geometrically infinite, with a domain nearly all the way there.
+#[test]
+fn dropping() {
+    let turn = m([((PI / 3.0).cos(), (PI / 3.0).sin()), r(0.), r(0.), ((PI / 3.0).cos(), -(PI / 3.0).sin())]);
+    let lox = m([(3., 2.), r(-14.), r(1.), (-3., 2.)]);
+    let riley = |z: (f64, f64)| vec![m([r(1.), r(1.), r(0.), r(1.)]), m([r(1.), r(0.), z, r(1.)])];
+    let double = |g: Vec<M>| g.iter().map(|g| M(g.0.map(|z| z.scale(2.0)))).collect::<Vec<M>>();
+    let cases: Vec<(&str, Vec<M>, bool)> = vec![
+        ("schottky", schottky().to_vec(), true),
+        ("torus", torus().to_vec(), true),
+        ("torus, doubled", double(torus().to_vec()), true),
+        ("quasifuchsian", grandma(c(1.87, 0.1), c(1.87, -0.1)).to_vec(), true),
+        ("quasifuchsian 2", grandma(c(2.2, 0.0), c(2.4, 0.3)).to_vec(), true),
+        ("cusped", grandma(c(2., 0.), c(2.2, 0.3)).to_vec(), true),
+        ("riley", riley((3., 1.)), true),
+        ("riley 2", riley((0., 3.)), true),
+        ("riley, real", riley((5., 0.)), true),
+        ("order 3", vec![turn, lox], true),
+        ("sanov", sanov().to_vec(), false),
+        ("gasket", gasket().to_vec(), false),
+        ("figure eight", figure_eight().to_vec(), false),
+        ("modular", modular().to_vec(), false),
+        ("fibre", fibre().to_vec(), false),
+        ("one", vec![lox], false),
+    ];
+    std::thread::scope(|s| {
+        for (name, g, works) in &cases {
+            s.spawn(move || {
+                let start = Instant::now();
+                let path = run(Action::Drop, g);
+                let time = start.elapsed();
+                let missing = path.iter().step_by(9).filter(|g| !Domain::build(g).complete).count();
+                let step = path.windows(2).flat_map(|w| w[0].iter().zip(&w[1]).map(|(a, b)| a.distance(b)).collect::<Vec<_>>()).fold(0.0, f64::max);
+                let end = path.last().map(|g| Domain::build(g));
+                println!("drop {name:16} {:5} wanted {works:5} {:?} step {step:.3} unfinished {missing} {time:.0?}", !path.is_empty(), end.as_ref().map(|d| (d.guess, d.complete, d.face_count)));
+                assert_eq!(!path.is_empty(), *works, "{name}");
+                assert!(end.is_none_or(|d| d.guess.is_some_and(|g| g.is_infinite())), "{name} doesn't look geometrically infinite");
+                assert!(missing <= 4, "{name} has no domain {missing} times");
+            });
+        }
+    });
+}

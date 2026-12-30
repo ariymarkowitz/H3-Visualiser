@@ -26,7 +26,7 @@ export type DomainRequest = {
 }
 
 // The order matches build_path in wasm/src/lib.rs. The twists are along the loop of each generator.
-export const ACTIONS = ['pinch', 'simplify', 'twist 1', 'twist 2'] as const
+export const ACTIONS = ['pinch', 'simplify', 'drop', 'twist 1', 'twist 2'] as const
 export type Action = typeof ACTIONS[number]
 
 // Finds how to change the matrices to do something to the group.

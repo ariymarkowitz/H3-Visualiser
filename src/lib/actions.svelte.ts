@@ -11,6 +11,7 @@ const MAX_FRAME = 100
 const FAILED: Record<Action, string> = {
   pinch: 'No tubes to pinch',
   simplify: 'Already as short as possible',
+  drop: 'Can’t get to one from here',
   'twist 1': 'Can’t twist along that',
   'twist 2': 'Can’t twist along that',
 }

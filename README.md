@@ -41,10 +41,11 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
 - The 'Action' dropdown changes the matrices. 'Undo' goes back, one action at a time, until they are typed in or chosen from the examples.
     - 'Pinch tubes to cusps' moves the matrices smoothly until as many loops as possible in the quotient have shrunk to nothing, so that the tubes around them become cusps. For example, a Schottky group has three disjoint loops to pinch, and a quasifuchsian punctured torus group has one on each side, besides the cusp it has already. It keeps any cusps and relations there are.
+    - 'Drop to geometrically infinite' moves to the edge of the groups that can be reached without a new cusp, like going down to the boundary of the Riley slice. It takes a few seconds to find a way. It keeps any cusps and relations there are, so it can't be done if those don't leave anything to change, as when the volume is finite.
     - 'Twist along isometry 1' cuts the quotient along the loop of that isometry, turns one side around once, and glues it back. It ends at the same group, but with isometry 2 multiplied by isometry 1. This keeps the cusps, so it can't be done if the group can't change without losing one.
     - 'Simplify generators' multiplies the generators by each other as long as that makes them shorter. The group stays the same.
 
-  The group stays discrete during the first two, which is checked at several places on the way. They need a group with a (finished) Dirichlet domain.
+  The group stays discrete during the first three, which is checked at several places on the way. They need a group with a (finished) Dirichlet domain.
 
 - The text in the corner of the picture says whether a Dirichlet domain was found for the group. If one was, the group is discrete (up to rounding error), the limit set is accurate, and the type of the group is given:
     - 'Finite'.
@@ -78,6 +79,7 @@ A browser with WebGPU is needed.
 
 - `wasm/` is a Rust library, compiled to WebAssembly and run in web workers. It finds the vertices and edges of the graph, and a Dirichlet domain for the group. While the matrices change, a large graph is moved to fit them instead of being found again each time, and the new one is found in the background.
 - To pinch the quotient, `wasm/src/pinch.rs` tries sets of its shortest loops. For each it finds a path of matrices where the lengths of those loops go to 0, moving the entries as little as possible. It uses the first set for which the group still has a domain on the way, and has that many more cusps at the end.
+- There is no nearest geometrically infinite group, as they get as close as anything to the groups with new cusps, which are the tips of spikes in the edge. But almost every direction leads to one, as only countably many points of the edge have a new cusp in a family with one complex number to choose, and they are just as rare in larger ones. So `wasm/src/drop.rs` goes in many directions at once, and stops at the first edge that isn't very close to a new cusp. It ends between the last group that has a finished Dirichlet domain and the first that is proven not to be discrete, which are usually about a ten-millionth apart. No computer can tell if a group with rounded entries is exactly on the edge.
 - A twist, in `wasm/src/twist.rs`, multiplies one generator by a power of the other that goes from 0 to 1. If the group stops being discrete on the way, it tries powers that are complex numbers.
 - `src/lib/gpu/` draws everything with WebGPU. Edges are sent as pairs of vertices, and the GPU chooses a level of detail and works out the geodesics. Animating only changes one matrix.
 - The limit set is worked out separately for each pixel, in `limit.wgsl`. The pixel's boundary point is moved into the Dirichlet domain by the elements that pair its faces, and nearby limit points are then moved back by the inverse of the same element. The distance to the nearest one says whether the pixel is on the limit set.

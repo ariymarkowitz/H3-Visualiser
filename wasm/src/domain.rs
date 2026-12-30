@@ -1093,6 +1093,16 @@ impl Domain {
     }
 
     pub(crate) fn search(input: &[M]) -> Domain {
+        Domain::search_for(input, true)
+    }
+
+    /// Whether the search finishes, which is much quicker to find on its own.
+    pub(crate) fn finishes(input: &[M]) -> bool {
+        Domain::search_for(input, false).complete
+    }
+
+    /// If not all of it is needed, it only has whether it is complete.
+    fn search_for(input: &[M], all: bool) -> Domain {
         let given: Vec<_> = symmetric_generators(input).iter().map(|g| (Approx::rounded(g.m), Word::letter(g.label as u8))).collect();
         let (gens, before) = shorten(&given);
         // If the entries are huge, the determinant is only rounding error, and the
@@ -1102,6 +1112,9 @@ impl Domain {
             det.is_finite() && 8.0 * f64::EPSILON * m.size().powi(2) <= 1e-3 * det.max(1e-10)
         };
         let not_discrete = |proof: Proof| {
+            if !all {
+                return Domain::default();
+            }
             let (points, letters) = match limits(input) {
                 Limits::Few(points) => (points, vec![]),
                 Limits::Many(letters) => (vec![], letters),
@@ -1125,6 +1138,9 @@ impl Domain {
         // If there is a proof already, there is no domain to look for.
         let plain: Vec<Approx> = gens.iter().map(|g| g.0).collect();
         let proof = if imprecise { None } else { find_proof_in_words(&plain) };
+        if !all && (imprecise || proof.is_some()) {
+            return Domain::default();
+        }
         let max_active = if imprecise || proof.is_some() { MAX_ROUGH_FACES } else { MAX_ACTIVE };
         // The origin first, as it is usually the most symmetric choice. It can't be
         // used if an element fixes it, and then other points are tried.
@@ -1153,6 +1169,9 @@ impl Domain {
         if imprecise {
             closure.complete = false;
             return Domain { imprecise, ..Domain::from_closure(closure, base.m, true) };
+        }
+        if !all {
+            return Domain { complete: closure.complete, ..Domain::default() };
         }
         let known: Vec<Approx> =
             closure.active.iter().map(Element::approx).chain(closure.fixing).map(|g| base.mul(&g).mul(&base.inv())).collect();

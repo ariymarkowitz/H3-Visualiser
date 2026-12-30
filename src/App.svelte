@@ -112,6 +112,7 @@
   const actions = useActions(() => gens, setGens)
   let actionList: { action: Action; name: string; enabled: boolean }[] = $derived([
     { action: 'pinch', name: 'Pinch tubes to cusps', enabled: !!status?.discrete },
+    { action: 'drop', name: 'Drop to geometrically infinite', enabled: !!status?.discrete && gens.length === 2 },
     { action: 'twist 1', name: 'Twist along isometry 1', enabled: !!status?.discrete && gens.length === 2 },
     { action: 'twist 2', name: 'Twist along isometry 2', enabled: !!status?.discrete && gens.length === 2 },
     { action: 'simplify', name: 'Simplify generators', enabled: !!status && !status.proof && gens.length === 2 },
