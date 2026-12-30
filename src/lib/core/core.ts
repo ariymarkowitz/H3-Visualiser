@@ -84,6 +84,10 @@ export class CoreWorker<Q extends Request, R extends TreeResult | DomainResult> 
     }
   }
 
+  get busy(): boolean {
+    return this.#busy
+  }
+
   request(request: Q) {
     if (this.#busy) {
       this.#waiting = request

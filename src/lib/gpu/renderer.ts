@@ -145,12 +145,13 @@ export class Renderer {
   #domainPipelines: { lines: GPURenderPipeline; faces: GPURenderPipeline[] }
   #spherePipeline: GPURenderPipeline
 
-  #tree: { edges: number; vertices: number; generators: TreeResult['generators']; truncated: boolean } | undefined
+  #tree: { edges: number; vertices: number; generators: TreeResult['generators']; truncated: boolean; partial: boolean } | undefined
   #treeBuffers: { vertices: GPUBuffer; edges: GPUBuffer; visible: GPUBuffer[] } | undefined
   #treeBindings: { cull: GPUBindGroup; draw: GPUBindGroup[] } | undefined
-  // The group, until all of its tree has been asked for.
-  #group: { matrices: TreeRequest['matrices']; depth: number } | undefined
+  #group: Pick<TreeRequest, 'matrices' | 'depth'> | undefined
   #lastGroup = 0
+  // The group that the second worker is finding the whole tree of.
+  #wholeFor: Pick<TreeRequest, 'matrices' | 'depth'> | undefined
   #domain: DomainResult | undefined
   #limitBindings: GPUBindGroup | undefined
   #outlineBindings: GPUBindGroup | undefined
@@ -161,7 +162,13 @@ export class Renderer {
     | { color: GPUTexture; depth: GPUTexture; front: GPUTexture; back: GPUTexture; sides: { back: GPUBindGroup; front: GPUBindGroup } }
     | undefined
 
-  #treeWorker = new CoreWorker<TreeRequest, TreeResult>(r => this.#setTree(r))
+  #treeWorker = new CoreWorker<TreeRequest, TreeResult>(r => this.#setTree(r, r.truncated))
+  // Large trees take a while, so the whole of one is left to another worker. That way it
+  // doesn't hold up the first part of the next.
+  #wholeTreeWorker = new CoreWorker<TreeRequest, TreeResult>(r => {
+    if (this.#wholeFor === this.#group) this.#setTree(r, false)
+    this.#wholeFor = undefined
+  })
   #domainWorker = new CoreWorker<DomainRequest, DomainResult>(r => this.#setDomain(r))
 
   #look: Look | undefined
@@ -343,13 +350,9 @@ export class Renderer {
   setGroup(gens: CMat[], depth: number) {
     const matrices = packMatrices(gens)
     this.#domainWorker.request({ kind: 'domain', matrices })
-    this.#requestTree({ matrices, depth }, FIRST_VERTICES)
+    this.#treeWorker.request({ kind: 'tree', matrices, depth, minSize: MIN_EDGE_SIZE, maxVertices: FIRST_VERTICES })
     this.#lastGroup = performance.now()
     this.#group = { matrices, depth }
-  }
-
-  #requestTree(group: { matrices: TreeRequest['matrices']; depth: number }, maxVertices: number) {
-    this.#treeWorker.request({ kind: 'tree', ...group, minSize: MIN_EDGE_SIZE, maxVertices })
   }
 
   // Moves everything by m^t, where t goes from 0 to 1. This costs nothing beyond drawing a
@@ -398,9 +401,9 @@ export class Renderer {
     const dt = time - this.#lastFrame
     this.#lastFrame = time
     this.camera.update(dt)
-    if (this.#group && this.#tree?.truncated && performance.now() - this.#lastGroup > SETTLE_MS) {
-      this.#requestTree(this.#group, MAX_VERTICES)
-      this.#group = undefined
+    if (this.#group && this.#tree?.partial && !this.#wholeFor && !this.#treeWorker.busy && performance.now() - this.#lastGroup > SETTLE_MS) {
+      this.#wholeFor = this.#group
+      this.#wholeTreeWorker.request({ kind: 'tree', ...this.#group, minSize: MIN_EDGE_SIZE, maxVertices: MAX_VERTICES })
     }
     // If the GPU is behind, let it catch up rather than queueing frames.
     if (this.#inFlight > 1 || !this.#look) return
@@ -413,7 +416,7 @@ export class Renderer {
       else this.#draw(this.#scale)
     } else if (this.#dense && this.#batches < DENSITY_BATCHES && this.#look.limitSetVisibility !== 'none') {
       this.#draw(1, 'density')
-    } else if ((this.#drawnScale < 1 || this.#edgesCut) && time - this.#lastMotion > SETTLE_MS) {
+    } else if ((this.#drawnScale < 1 || (this.#edgesCut && !this.#tree?.partial)) && time - this.#lastMotion > SETTLE_MS) {
       if (this.#drawnScale < 1 && this.#strips < STRIPS) this.#drawStrip(this.#strips++)
       else this.#draw(1, 'ready')
     } else if (this.#storeWanted() !== undefined) {
@@ -428,6 +431,7 @@ export class Renderer {
     this.#disposed = true
     this.camera.dispose()
     this.#treeWorker.dispose()
+    this.#wholeTreeWorker.dispose()
     this.#domainWorker.dispose()
     this.#device.destroy()
   }
@@ -443,14 +447,17 @@ export class Renderer {
     return this.#device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   }
 
-  #setTree(result: TreeResult) {
+  // Partial if there is more of it to come.
+  #setTree(result: TreeResult, partial: boolean) {
     const edges = result.edges.byteLength / 8
     const vertices = result.vertices.byteLength / 16
-    this.#tree = { edges, vertices, generators: result.generators, truncated: result.truncated }
+    this.#tree = { edges, vertices, generators: result.generators, truncated: result.truncated, partial }
     this.#treeBindings = undefined
     if (edges > 0) this.#uploadTree(result, edges, vertices)
     this.#reportStatus()
-    this.invalidate()
+    // The rest of a tree is added when nothing is moving, all at once.
+    if (this.#wholeFor && !partial) this.#edgesCut = true
+    else this.invalidate()
   }
 
   #uploadTree(result: TreeResult, edges: number, vertices: number) {
@@ -836,7 +843,8 @@ export class Renderer {
 
   // Draws a frame, with the limit set at the given resolution. It is worked out
   // exactly, or taken from the store or the density map, or its textures are ready and already
-  // hold it. In that case nothing is moving, so every edge is drawn.
+  // hold it. In that case nothing is moving, so every edge is drawn, unless there are more to
+  // come: then they are all added at once.
   #draw(scale: number, source: 'exact' | 'stored' | 'density' | 'ready' = 'exact') {
     const look = this.#look!
     const device = this.#device
@@ -847,7 +855,7 @@ export class Renderer {
 
     const tree = this.#treeBindings
     const all = this.#tree?.edges ?? 0
-    const edges = source === 'ready' ? all : Math.min(all, this.#edgeLimit)
+    const edges = source === 'ready' && !this.#tree?.partial ? all : Math.min(all, this.#edgeLimit)
     this.#edgesCut = edges < all
     if (tree && this.#tree) {
       const draws = [...LEVELS.map(([segments, pieces]) => pieces * (2 * segments + 4)), 4].flatMap(count => [count, 0, 0, 0])
