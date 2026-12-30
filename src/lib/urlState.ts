@@ -8,7 +8,7 @@ export const MAX_DEPTH = 20
 export const DEFAULT_DEPTH = 10
 
 const COLORS: LimitSetColor[] = ['generator', 'plain']
-const VISIBILITIES: LimitSetVisibility[] = ['full', 'partial', 'none']
+const VISIBILITIES: LimitSetVisibility[] = ['partial', 'full', 'none']
 const DOMAIN_STYLES: DomainStyle[] = ['none', 'plain', 'colored']
 
 export interface UrlState {

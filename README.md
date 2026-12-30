@@ -26,7 +26,7 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
 - The 'Limit set colour' dropdown chooses how the limit set is coloured. 'By generator' colours each part by the first letter of the words leading to it, so the parts coloured for a generator g are where g maps the rest of the limit set (all but the part for its inverse). The next two letters shift the colour slightly, mixing roughly as paints do. If the group has relations, a point can have several such words, and one is chosen.
 
-- The 'Limit set visibility' dropdown hides the limit set, or draws it partly or fully opaque. 'Partial' lets the graph show through, which is useful when the limit set is the whole sphere and hides it.
+- The 'Limit set visibility' dropdown hides the limit set, or draws it partly or fully opaque. 'Partial', the default, lets the graph show through, which is useful when the limit set is the whole sphere and hides it.
 
 - The Poincare ball may be rotated by dragging the mouse, and scaled by scrolling. Scrolling in moves up to the surface of the ball, and the limit set stays sharp at any scale.
 - The matrices can also be changed by dragging the tree, where it meets the vertex in the middle. What can be dragged is highlighted, and 'Undo' takes it back.
