@@ -7,6 +7,7 @@ import { flat, Frames, fromLorentz, isUnfinished, nearestArcs, seenFrom, toPair,
 import { findSigns, MOST_SIGNS, signTexture, type Sign } from './signs'
 import insideCode from './inside.wgsl?raw'
 import type { RGB } from './renderer'
+import { RULER_SIZE, skyRuler } from './ruler'
 
 interface Picture {
   texture: GPUTexture
@@ -41,10 +42,6 @@ const WALL_GAP = 0.08
 const MIN_REACH = 4
 // Along each side of the map of the sphere at infinity. Matches SKY_SIZE in inside.wgsl.
 const SKY_SIZE = 96
-// The outline around the sky in the color of each face, as an angle from the middle of the domain. It is
-// this wide, or this part of the way to the middle of the sky there if that is less.
-const SKY_BAND = 0.045
-const BAND_SHARE = 0.3
 const SKIES: RGB[] = [[0.45, 0.68, 0.95], [0.98, 0.72, 0.42], [0.5, 0.82, 0.55], [0.8, 0.6, 0.92], [0.95, 0.6, 0.66], [0.85, 0.82, 0.45]]
 
 // How fast to fly, per second, and how quickly that is reached (ms).
@@ -248,7 +245,7 @@ export class InsideView {
     this.#signSampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear' })
     this.#signPicture = signTexture(device)
     this.#uniform = device.createBuffer({ size: 4 * UNIFORM_FLOATS, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-    this.#sky = device.createBuffer({ size: 4 * SKY_SIZE ** 2, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    this.#sky = device.createBuffer({ size: 4 * (SKY_SIZE ** 2 + RULER_SIZE ** 2), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
 
     const options = { signal: this.#abort.signal }
     canvas.addEventListener('pointerdown', this.#down, options)
@@ -329,8 +326,7 @@ export class InsideView {
     const pieces = [...loops, ...this.#edges(lines, colors.foreground).sort((a, b) => extent(b)[1] - extent(a)[1])]
     this.#loopCount = loops.length
     const cusps = findCusps(this.#faces, [...this.#faces.map(f => f.normal), ...this.#walls], pieces, v => isUnfinished(this.#openings, this.#unfinished, v))
-    const sky = this.#skyMap(colors.background, landmarks(gens))
-    const frames = new Frames(this.#faces, this.#walls, lines, pieces, face => cusps.get(face)!.map(c => c.point), sky.bands, this.#many ? ROUND_DISTANCE : undefined)
+    const frames = new Frames(this.#faces, this.#walls, lines, pieces, face => cusps.get(face)!.map(c => c.point), this.#many ? ROUND_DISTANCE : undefined)
     this.#frames = frames
     // The planes that meet each face.
     const neighbors: number[] = []
@@ -363,7 +359,8 @@ export class InsideView {
       this.#device.queue.writeBuffer(buffer, 0, data instanceof Uint32Array ? data : Float32Array.from(data))
       return buffer
     })
-    this.#device.queue.writeBuffer(this.#sky, 0, sky.colors)
+    this.#device.queue.writeBuffer(this.#sky, 0, this.#skyMap(colors.background, landmarks(gens)))
+    this.#device.queue.writeBuffer(this.#sky, 4 * SKY_SIZE ** 2, skyRuler(this.#faces))
     const [frameBuffer, pieceBuffer, openingBuffer, neighborBuffer, exits, steps, nearby] = this.#buffers
     const bound = { 0: this.#uniform, 1: frameBuffer, 2: pieceBuffer, 3: this.#sky, 6: openingBuffer, 7: neighborBuffer, 8: exits, 9: steps, 10: nearby }
     this.#bindings = this.#device.createBindGroup({
@@ -621,8 +618,7 @@ export class InsideView {
   // that they are glued into.
   // The landmarks say which surface has which color, so that depends only on the isometries, and
   // not on what they were before.
-  // Also finds how wide to make the outline that each face has around the sky.
-  #skyMap(background: RGB, landmarks: { point: Point; color: number }[]): { colors: Uint32Array<ArrayBuffer>; bands: number[] } {
+  #skyMap(background: RGB, landmarks: { point: Point; color: number }[]): Uint32Array<ArrayBuffer> {
     const n = SKY_SIZE
     const planes = this.#faces.map(f => f.normal)
     const free = (v: Point) => planes.every(p => product(p, v) < 0)
@@ -732,47 +728,18 @@ export class InsideView {
       const angle = Math.atan2(dot(v, c.f), dot(v, c.e))
       return c.arcs.find(a => wrap(angle - a.start) <= a.length)?.id
     }
-    // The circle nearest to a point, and how far away it is.
-    const nearestCircle = (v: Point) => {
+    // The arc nearest to a point in the domain. Nothing can be in between.
+    const nearest = (v: Point) => {
       let [best, least]: [(typeof circles)[number] | undefined, number] = [undefined, Infinity]
       for (const c of circles) {
         const distance = Math.acos(Math.max(-1, Math.min(1, dot(v, c.axis)))) - Math.acos(c.cosine)
         if (distance < least) [best, least] = [c, distance]
       }
-      return { circle: best, distance: least }
+      return best && arcAt(best, v)
     }
-    // The arc nearest to a point in the domain. Nothing can be in between.
-    const nearest = (v: Point) => {
-      const { circle } = nearestCircle(v)
-      return circle && arcAt(circle, v)
-    }
-    // The point of each part that is furthest from its edges, so far.
-    const middles = new Map<number, { v: Point; distance: number }>()
     directions.forEach((v, i) => {
-      if (parent[i] < 0) return
-      const { circle, distance } = nearestCircle(v)
-      const arc = circle && arcAt(circle, v)
+      const arc = parent[i] < 0 ? undefined : nearest(v)
       if (arc !== undefined) parent[find(i)] = find(arc)
-      const most = middles.get(i = find(i))
-      if (!most || distance > most.distance) middles.set(i, { v, distance })
-    })
-    // How wide each part is at its widest, from the middle. They can still have been joined since.
-    const widths = new Map<number, number>()
-    for (const [part, middle] of middles) {
-      let { v, distance } = middle
-      // The grid is coarse next to the narrow ones.
-      for (let step = 1 / n; step > 1e-3; step /= 2) {
-        for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
-          const w = unit(v[0] + step * x, v[1] + step * y, v[2] + step * z)
-          const further = nearestCircle(w).distance
-          if (further > distance) [v, distance] = [w, further]
-        }
-      }
-      widths.set(find(part), Math.max(widths.get(find(part)) ?? 0, distance))
-    }
-    const bands = circles.map(({ arcs }) => {
-      const width = Math.max(0, ...arcs.map(({ id }) => widths.get(find(id)) ?? 0))
-      return Math.min(SKY_BAND, BAND_SHARE * Math.max(width, 1e-3))
     })
     // Where a part ends at a face, it carries on from the paired face.
     this.#faces.forEach(({ normal, pairing }, i) => {
@@ -833,12 +800,11 @@ export class InsideView {
         if (label < 0) labels[i] = [i - 1, i + 1, i - n, i + n].map(j => old[j] ?? -1).find(l => l >= 0) ?? -1
       })
     }
-    const colors = Uint32Array.from(labels, label => {
+    return Uint32Array.from(labels, label => {
       const color = SKIES[(colorOf.get(label) ?? 0) % SKIES.length]
       const [r, g, b] = color.map((x, i) => Math.round(255 * (0.85 * x + 0.15 * background[i])))
       return r | (g << 8) | (b << 16)
     })
-    return { colors, bands }
   }
 
   // The isometry moving the camera's starting place by v, in its own directions.

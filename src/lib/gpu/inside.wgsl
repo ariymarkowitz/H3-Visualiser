@@ -78,8 +78,6 @@ struct Step {
   toFace: mat2x4f,
   // The nearest frame of that face, or -1 if there is no way through.
   face: f32,
-  // How wide the outline around the sky is beside it, as an angle.
-  band: f32,
 }
 
 // A piece of a loop, or an edge or axis, inside the domain.
@@ -128,6 +126,8 @@ override UNFINISHED: bool = false;
 override MANY_FACES: bool = false;
 
 const SKY_SIZE = 96.0;
+// Matches ruler.ts.
+const RULER_SIZE = 65.0;
 // These match frames.ts.
 const GRID = 3;
 const CELLS = 6 * GRID * GRID;
@@ -143,8 +143,17 @@ const ROUND_DISTANCE = 0.8;
 const DISTANCE_STEPS = 256.0;
 // Rays that miss the sky by less than this only just miss it, as an angle.
 const GRAZES = 0.01;
-// The line around the sky, or less where the outline that it is in is narrow.
-const SKY_EDGE = 0.008;
+// How far the color of a face goes on each side of the edge of the sky, for a length there of 1. It never
+// looks wider than the other one, as an angle from the camera.
+const SKY_REACH = 0.16;
+const WIDEST_REACH = 0.225;
+// Around the sky, this part of how far the color of a face goes is a solid band, and the rest fades out. These
+// are how strong they are.
+const SKY_BAND = 0.25;
+const SKY_SOLID = 0.85;
+const SKY_FADE = 0.35;
+// The dark line between the bands is this part of how far they go, on each side.
+const SKY_LINE = 0.03;
 // Outlines blend together where they are only a few times further apart than this, as an angle. It is
 // about a pixel while moving, and doesn't change for the sharper picture after that, so that they look
 // the same.
@@ -211,10 +220,15 @@ fn atInfinity(s: vec4f) -> vec4f {
   return vec4f(dot(s.xy, s.zw), s.x * s.w - s.y * s.z, 0.5 * (a - b), 0.5 * (a + b));
 }
 
-fn skyColor(v: vec3f) -> vec3f {
+// Where a direction is on the map of the sky, from 0 to 1.
+fn onMap(v: vec3f) -> vec2f {
   var p = v.xy / (abs(v.x) + abs(v.y) + abs(v.z));
   if (v.z < 0.0) { p = (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0)); }
-  let texel = vec2u(clamp((p * 0.5 + 0.5) * SKY_SIZE, vec2f(0.0), vec2f(SKY_SIZE - 1.0)));
+  return p * 0.5 + 0.5;
+}
+
+fn skyColor(v: vec3f) -> vec3f {
+  let texel = vec2u(clamp(onMap(v) * SKY_SIZE, vec2f(0.0), vec2f(SKY_SIZE - 1.0)));
   return unpack4x8unorm(sky[texel.y * u32(SKY_SIZE) + texel.x]).rgb;
 }
 
@@ -228,6 +242,36 @@ fn show(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let scale = inside.viewport.y / size.y;
   let texel = clamp(position.xy * scale, vec2f(0.5), inside.viewport - 0.5);
   return textureSampleLevel(picture, smooth_sampler, texel / size, 0.0);
+}
+
+// How long the same length is at each place in the sky, as an angle from the middle of the domain. See
+// ruler.ts.
+fn skyLength(v: vec3f) -> f32 {
+  let place = onMap(v) * (RULER_SIZE - 1.0);
+  let corner = clamp(floor(place), vec2f(0.0), vec2f(RULER_SIZE - 2.0));
+  let part = place - corner;
+  let at = u32(SKY_SIZE * SKY_SIZE + corner.y * RULER_SIZE + corner.x);
+  let below = at + u32(RULER_SIZE);
+  return mix(
+    mix(bitcast<f32>(sky[at]), bitcast<f32>(sky[at + 1u]), part.x),
+    mix(bitcast<f32>(sky[below]), bitcast<f32>(sky[below + 1u]), part.x),
+    part.y);
+}
+
+// How much of the color of a face there is this far from the edge of the sky, on either side: a solid
+// band, then a faint fade as far as it goes.
+fn skyBand(away: f32, wide: f32, width: f32) -> f32 {
+  let fade = clamp((wide - away) / (wide * (1.0 - SKY_BAND)), 0.0, 1.0);
+  return mix(SKY_FADE * fade * fade, SKY_SOLID, covered(away, SKY_BAND * wide, width));
+}
+
+// The average of that between two faces this far apart.
+fn averageBand(across: f32, wide: f32) -> f32 {
+  let half = 0.5 * across;
+  let band = SKY_BAND * wide;
+  let rest = wide - band;
+  let left = 1.0 - clamp((half - band) / rest, 0.0, 1.0);
+  return (SKY_SOLID * min(half, band) + SKY_FADE * rest / 3.0 * (1.0 - left * left * left)) / half;
 }
 
 // How much of a pixel this wide, centred at d, is within r of 0.
@@ -572,7 +616,7 @@ fn look(offset: vec2f) -> vec3f {
   // How much light gets through what is in front.
   var through = 1.0;
   let count = i32(inside.planeCount);
-  // How many faces to draw the outline around the sky on. With many faces, the rest barely show.
+  // How many faces to draw the bands around the sky on. With many faces, the rest barely show.
   let rims = select(select(MAX_CROSSINGS, 3, MANY_FACES), 1, UNFINISHED);
   let faint = select(select(FAINT, FAINT_MANY, MANY_FACES), FAINT_UNFINISHED, UNFINISHED);
 
@@ -645,12 +689,13 @@ fn look(offset: vec2f) -> vec3f {
     let spot = sample * exp(travelled) / sky.w;
     let gap = max(sample, OUTLINE_GAP) * exp(travelled) / sky.w;
     let thin = min(1.0, 2.5 * exp(travelled) / sky.w);
-    // How much of the outline around the sky is on the face.
+    let widest = WIDEST_REACH * exp(travelled) / sky.w;
+    // How much of the band around the sky is on the face.
     var rim = 0.0;
+    var rimLine = 0.0;
     var missed = false;
     if (hit >= 0) {
       let out = dot(exits[row + hit], E) / sky.w;
-      let rimWidth = min(SKY_EDGE, 0.4 * steps[row + hit].band) * thin;
       grazed = MANY_FACES && !UNFINISHED && out < GRAZES * thin;
       // If it misses the sky by less than half its width, it is drawn as the sky. Otherwise it would go
       // very far to get past the face, and be a speck of fog. This isn't for where the ray is so wide that
@@ -658,8 +703,13 @@ fn look(offset: vec2f) -> vec3f {
       // Where the outlines blend together it goes by the same width as they do, so that sharper pictures
       // don't have more fog.
       let misses = gap < 0.05 && out < 0.5 * gap;
-      if (end - begin > 1.5 && n < rims) {
-        rim = smoothstep(1.5, 2.5, end - begin) * covered(out, rimWidth, spot);
+      var wide = 0.0;
+      if (n < rims && out < widest) {
+        wide = clamp(SKY_REACH * skyLength(normalize(sky.xyz)), 1e-9, widest);
+        if (out < wide) {
+          rimLine = covered(out, SKY_LINE * wide, spot);
+          rim = mix(skyBand(out, wide, spot), 1.0, rimLine);
+        }
       }
       if (misses || rim > 0.0) {
         // It is only beside the sky if it is further inside every other face than it is outside this one.
@@ -667,9 +717,15 @@ fn look(offset: vec2f) -> vec3f {
         for (var k = nearby[list]; k < nearby[list + 1]; k++) {
           if (i32(nearby[k]) != hit) { second = max(second, dot(exits[row + i32(nearby[k])], E)); }
         }
+        // The band also needs the ones that the ray doesn't go near.
+        if (rim > 0.0 && second < 0.0) {
+          for (var i = 0; i < count; i++) {
+            if (i != hit) { second = max(second, dot(exits[row + i], E)); }
+          }
+        }
         second /= sky.w;
-        // This half of the outline fades out where the sky is too narrow to see between the outlines.
-        rim *= smoothstep(0.5, 3.0, -second / max(gap, 2.0 * rimWidth));
+        // This half of it fades out where the sky is too narrow to see.
+        rim *= smoothstep(0.5, 3.0, -second / max(gap, SKY_BAND * wide));
         let detail = smoothstep(0.5, 3.0, -(second + out) / gap);
         if (misses && second + out < 0.0 && out < 0.5 * mix(gap, spot, detail)) {
           hit = -1;
@@ -798,8 +854,9 @@ fn look(offset: vec2f) -> vec3f {
     }
 
     if (hit < 0) {
-      // Out to infinity. The parts of the sphere there are outlined where they meet a face, and
-      // so are all the copies of them, which gather at the limit set.
+      // Out to infinity. The parts of the sphere there have bands in the colors of the faces around them, and
+      // so do all the copies of them, which gather at the limit set. The dark line there is thin, so that it
+      // doesn't look like an edge.
       let v = normalize(sky.xyz);
       if (unfinished) {
         color += through * mix(inside.background, wall(1.0), clearness(travelled, through, faint));
@@ -824,21 +881,20 @@ fn look(offset: vec2f) -> vec3f {
       }
       edge /= sky.w;
       second /= sky.w;
-      // Where the outlines are too close together to see, as in a cusp, this is how much of the sky
-      // between the faces they cover, so they blend into an even color.
+      // Where the faces are too close together to see it, as in a cusp, the colors blend into an even one,
+      // which is the average between the faces.
       let across = max(-(edge + second), 1e-9);
       let detail = smoothstep(0.5, 3.0, across / gap);
-      let wide = steps[row + closestFace].band * thin;
-      let band = mix(min(2.0 * wide / across, 1.0), covered(edge, wide, spot), detail);
-      let narrow = min(SKY_EDGE * thin, 0.4 * wide);
-      let line = mix(min(2.0 * narrow / across, 1.0), covered(edge, narrow, spot), detail);
+      let wide = clamp(SKY_REACH * skyLength(v), 1e-9, widest);
+      let band = mix(averageBand(across, wide), skyBand(-edge, wide, spot), detail);
+      let line = mix(min(2.0 * SKY_LINE * wide / across, 1.0), covered(edge, SKY_LINE * wide, spot), detail);
       var paint = skyColor(v);
       let face = i32(steps[row + closestFace].face);
       let other = i32(steps[row + secondFace].face);
       if (face >= 0) {
         var color = frames[face].color.rgb;
         if (other >= 0) { color = mix(color, frames[other].color.rgb, 0.5 - 0.5 * detail); }
-        paint = mix(paint, color, 0.8 * band);
+        paint = mix(paint, color, band);
       }
       paint = mix(paint, mix(inside.foreground, vec3f(0.5), 0.3), line);
       // A ray that only just gets past a face goes very far first, and would be a speck of fog. So this
@@ -853,8 +909,11 @@ fn look(offset: vec2f) -> vec3f {
     }
 
     if (rim > 0.0) {
-      color += through * rim * mix(inside.background, mix(inside.foreground, vec3f(0.5), 0.3), clearness(travelled, through, faint));
-      through *= 1.0 - rim;
+      let face = i32(steps[row + hit].face);
+      if (face >= 0) {
+        color += through * rim * mix(inside.background, mix(frames[face].color.rgb, mix(inside.foreground, vec3f(0.5), 0.3), rimLine), clearness(travelled, through, faint));
+        through *= 1.0 - rim;
+      }
     }
 
     let passed = end - begin;
