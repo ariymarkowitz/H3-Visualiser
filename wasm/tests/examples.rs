@@ -1,6 +1,6 @@
 //! Checks on the app's example groups, whose limit sets are known.
 
-use h3_core::{discrete::{find_proof_in_words, Proof}, domain::*, guess::{degenerate_ends, Guess}, math::*, tree::Tree};
+use h3_core::{discrete::{find_proof_in_words, Proof}, domain::*, guess::{degenerate_ends, Guess}, math::*, tree::Tree, walk::{limits, Limits}};
 use std::{f64::consts::PI, time::Instant};
 
 fn m(e: [(f64, f64); 4]) -> M {
@@ -185,7 +185,6 @@ fn grid_has_the_best_steps() {
         ("golden", golden()),
         ("near the edge", riley(1.51, -1.16669)),
         ("at the edge", riley(1.51, -1.16668928)),
-        ("not discrete", riley(1.509, -1.16668928)),
     ];
     for (name, g) in groups {
         let d = Domain::build(&g);
@@ -305,6 +304,55 @@ fn colors_of_long_words() {
         println!("colors {name}: longest word {longest}, {} KB of words; of {n} points {checked} checked, {unsure} unsure, {blank} blank", d.words.len() / 256);
         assert!(blank == 0 && unsure <= n / 1000, "{name}");
     }
+}
+
+/// The walks that a density map is made of, tried on groups whose limit sets are known, in the
+/// shader's precision.
+#[test]
+fn walks_stay_on_the_limit_set() {
+    let edge = [m([r(1.), r(1.), r(0.), r(1.)]), m([r(1.), r(0.), (1.51, -1.167), r(1.)])];
+    for (name, g) in [("schottky", schottky()), ("gasket", gasket()), ("torus", torus()), ("near the edge", edge)] {
+        let d = Domain::build(&g);
+        assert!(d.complete && d.letters.is_empty(), "{name}");
+        let Limits::Many(letters) = limits(&g) else { panic!("{name}") };
+        assert_eq!(letters.len(), 4);
+        let mut seed = 88172645463325252;
+        let mut worst = 0.0f64;
+        for first in 0..4 {
+            let (mut s, mut last) = (letters[first].start, first);
+            for _ in 0..2000 {
+                let options: Vec<(usize, [f32; 4], f64)> = (0..4)
+                    .filter(|&i| letters[last].inverse as usize != i)
+                    .map(|i| {
+                        let a = &letters[i].m;
+                        let row = |k: usize| [
+                            a[k] * s[0] - a[k + 1] * s[1] + a[k + 2] * s[2] - a[k + 3] * s[3],
+                            a[k] * s[1] + a[k + 1] * s[0] + a[k + 2] * s[3] + a[k + 3] * s[2],
+                        ];
+                        let ([x, y], [z, w]) = (row(0), row(4));
+                        let size = x * x + y * y + z * z + w * w;
+                        (i, [x, y, z, w].map(|t| t / size.sqrt()), 1.0 / (size as f64).powi(2))
+                    })
+                    .collect();
+                let mut left = (random(&mut seed) + 2.0) / 4.0 * options.iter().map(|o| o.2).sum::<f64>();
+                let pick = options.iter().find(|o| { left -= o.2; left < 0.0 }).unwrap_or(options.last().unwrap());
+                (last, s) = (pick.0, pick.1);
+                let t = s.map(f64::from);
+                let u = [2.0 * (t[0] * t[2] + t[1] * t[3]), -2.0 * (t[1] * t[2] - t[0] * t[3]), t[0] * t[0] + t[1] * t[1] - t[2] * t[2] - t[3] * t[3]];
+                worst = worst.max(limit_distance(&d, scale(u, 1.0 / dot(u, u).sqrt()), EPS).0);
+            }
+        }
+        println!("walks {name}: at most {:.3} px from the limit set", worst / PIXEL);
+        assert!(worst < PIXEL, "{name}");
+    }
+
+    let turn = |t: f64| m([(t.cos(), t.sin()), r(0.), r(0.), (t.cos(), -t.sin())]);
+    let kinds = |g: [M; 2]| { let d = Domain::build(&g); (d.proof.is_some(), d.points.len(), d.letters.len()) };
+    // Not discrete, but keeps two points, or only turns the ball.
+    assert_eq!(kinds([turn(1.0), m([r(2.), r(0.), r(0.), r(0.5)])]), (true, 2, 0));
+    let tilted = m([(1f64.cos(), 0.), (0., 1f64.sin()), (0., 1f64.sin()), (1f64.cos(), 0.)]);
+    assert_eq!(kinds([turn(1.0), tilted]), (true, 0, 0));
+    assert_eq!(kinds([m([r(1.), r(1.), r(0.), r(1.)]), m([r(1.), r(0.), r(0.9), r(1.)])]), (true, 0, 4));
 }
 
 /// The distances drawn should be about right close to the edge, where the domain has many

@@ -21,7 +21,7 @@ pub struct Generator {
     /// 2 * (index of the input matrix), plus 1 if this is its inverse.
     pub label: u32,
     /// Index of the generator equal to this one's inverse.
-    inverse: u8,
+    pub(crate) inverse: u8,
     /// Hyperbolic length of this generator's edges.
     pub length: f64,
 }

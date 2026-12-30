@@ -5,6 +5,7 @@ import { OrbitCamera, TAN_HALF_FOV } from './camera'
 import commonCode from './common.wgsl?raw'
 import domainCode from './domain.wgsl?raw'
 import cullCode from './cull.wgsl?raw'
+import densityCode from './density.wgsl?raw'
 import limitCode from './limit.wgsl?raw'
 import sphereCode from './sphere.wgsl?raw'
 import treeCode from './tree.wgsl?raw'
@@ -83,9 +84,19 @@ const STORE_STRIPS = 6 * FACE_STRIPS
 const IDLE_STORE_RATE = 4
 const MOVING_STORE_RATE = 1
 
+// If the group isn't discrete, its limit set is drawn from a cube map of where random words
+// lead. This many texels along each side of a face, and this many batches of walks, one per
+// frame. See density.wgsl.
+const DENSITY_SIZE = 512
+const DENSITY_BATCHES = 64
+const DENSITY_GROUPS = 512
+// The points counted in each batch.
+const DENSITY_POINTS = DENSITY_GROUPS * 64 * 128
+
 const FRAME_FLOATS = 76
 const LIMIT_FLOATS = 32
 const DOMAIN_FLOATS = 20
+const DENSITY_FLOATS = 24
 // Steps from the centre of a face of the domain to its outline.
 const DOMAIN_RINGS = 12
 const DOMAIN_OPACITY = 0.13
@@ -104,6 +115,7 @@ export class Renderer {
   #storeUniform: GPUBuffer
   #axesUniform: GPUBuffer
   #domainUniform: GPUBuffer
+  #densityUniform: GPUBuffer
   #lookUniforms: { back: GPUBuffer; front: GPUBuffer }
   #draws: GPUBuffer
   #sampler: GPUSampler
@@ -117,6 +129,7 @@ export class Renderer {
   #limitPipeline: GPURenderPipeline
   #storePipeline: GPURenderPipeline
   #storedPipeline: GPURenderPipeline
+  #densityPipelines: { walk: GPUComputePipeline; faces: GPURenderPipeline; draw: GPURenderPipeline }
   #domainLayout: GPUBindGroupLayout
   #domainPipelines: { lines: GPURenderPipeline; faces: GPURenderPipeline[] }
   #spherePipeline: GPURenderPipeline
@@ -143,6 +156,10 @@ export class Renderer {
   #storeBindings: GPUBindGroup | undefined
   #storedStrips = 0
   #lastDomain = 0
+  // The density map, and how many batches of walks are in it.
+  #densityMap: { counts: GPUBuffer; texture: GPUTexture; faces: GPUBindGroup; view: GPUBindGroup } | undefined
+  #walkBindings: GPUBindGroup | undefined
+  #batches = 0
 
   #transform: CMat = mId()
   // Whether #transform moves anything.
@@ -183,6 +200,7 @@ export class Renderer {
     this.#storeUniform = uniform(LIMIT_FLOATS)
     this.#axesUniform = uniform(12)
     this.#domainUniform = uniform(DOMAIN_FLOATS)
+    this.#densityUniform = uniform(DENSITY_FLOATS)
     this.#lookUniforms = { back: uniform(4), front: uniform(4) }
     this.#draws = device.createBuffer({
       size: 4 * 4 * (LEVELS.length + 1),
@@ -196,6 +214,7 @@ export class Renderer {
     const limit = module(limitCode)
     const sphere = module(sphereCode)
     const domain = module(domainCode)
+    const density = module(densityCode)
 
     // Explicit, as each entry point uses only some of the buffers.
     this.#cullLayout = device.createBindGroupLayout({
@@ -239,6 +258,19 @@ export class Renderer {
       vertex: { module: limit, entryPoint: 'vertex' },
       fragment: { module: limit, entryPoint: 'storedFragment', targets: [{ format: LIMIT_FORMAT }, { format: LIMIT_FORMAT }] },
     })
+    this.#densityPipelines = {
+      walk: device.createComputePipeline({ layout: 'auto', compute: { module: density, entryPoint: 'walk' } }),
+      faces: device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module: density, entryPoint: 'faceVertex' },
+        fragment: { module: density, entryPoint: 'faceFragment', targets: [{ format: LIMIT_FORMAT }] },
+      }),
+      draw: device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module: limit, entryPoint: 'vertex' },
+        fragment: { module: limit, entryPoint: 'densityFragment', targets: [{ format: LIMIT_FORMAT }, { format: LIMIT_FORMAT }] },
+      }),
+    }
     const over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
     this.#spherePipeline = device.createRenderPipeline({
       layout: 'auto',
@@ -301,7 +333,7 @@ export class Renderer {
   setLook(look: Look) {
     const old = this.#look
     const colors = (l: Look) => JSON.stringify([l.limitSetColor, l.letters, l.foreground])
-    if (!old || colors(old) !== colors(look)) this.#storedStrips = 0
+    if (!old || colors(old) !== colors(look)) this.#storedStrips = this.#batches = 0
     this.#look = look
     this.#device.queue.writeBuffer(this.#axesUniform, 0, new Float32Array(look.axes.flatMap(c => [...c, 1])))
     this.invalidate()
@@ -332,8 +364,11 @@ export class Renderer {
       this.#dirty = false
       this.#lastMotion = time
       this.#strips = 0
-      if (this.#storeReady()) this.#draw(1, 'stored')
+      if (this.#dense) this.#draw(1, 'density')
+      else if (this.#storeReady()) this.#draw(1, 'stored')
       else this.#draw(this.#scale)
+    } else if (this.#dense) {
+      if (this.#batches < DENSITY_BATCHES && this.#look.limitSetVisibility !== 'none') this.#draw(1, 'density')
     } else if (this.#drawnScale < 1 && time - this.#lastMotion > SETTLE_MS) {
       if (this.#strips < STRIPS) this.#drawStrip(this.#strips++)
       else this.#draw(1, 'ready')
@@ -352,7 +387,7 @@ export class Renderer {
     this.#device.destroy()
   }
 
-  #bind(pipeline: GPURenderPipeline, group: number, resources: Record<number, GPUBindingResource>): GPUBindGroup {
+  #bind(pipeline: GPURenderPipeline | GPUComputePipeline, group: number, resources: Record<number, GPUBindingResource>): GPUBindGroup {
     return this.#device.createBindGroup({
       layout: pipeline.getBindGroupLayout(group),
       entries: Object.entries(resources).map(([binding, resource]) => ({ binding: +binding, resource })),
@@ -414,12 +449,12 @@ export class Renderer {
     if (!result.complete && !result.proof) this.#scale = MIN_SCALE
     for (const b of this.#domainBuffers) b.destroy()
     // A binding can't be empty, so there is room for at least one of each.
-    this.#domainBuffers = [result.steps, result.points, result.words, result.cancellations, result.grid, result.outline].map(data => {
+    this.#domainBuffers = [result.steps, result.points, result.words, result.cancellations, result.grid, result.letters, result.outline].map(data => {
       const buffer = this.#storage(Math.max(data.byteLength, 64))
       this.#device.queue.writeBuffer(buffer, 0, data)
       return buffer
     })
-    const [steps, points, words, cancellations, grid, outline] = this.#domainBuffers
+    const [steps, points, words, cancellations, grid, letters, outline] = this.#domainBuffers
     this.#limitBindings = this.#bind(this.#limitPipeline, 0, {
       0: this.#frameUniform,
       1: this.#limitUniform,
@@ -438,7 +473,9 @@ export class Renderer {
       7: cancellations,
       8: grid,
     })
-    this.#storedStrips = 0
+    this.#walkBindings = undefined
+    if (this.#dense) this.#setLetters({ buffer: letters, size: result.letters.byteLength })
+    this.#storedStrips = this.#batches = 0
     this.#lastDomain = performance.now()
     this.#outlineBindings = this.#device.createBindGroup({
       layout: this.#domainLayout,
@@ -446,6 +483,68 @@ export class Renderer {
     })
     this.#reportStatus()
     this.invalidate()
+  }
+
+  // Whether the limit set is drawn as a density map.
+  get #dense(): boolean {
+    return !!this.#domain && this.#domain.letters.byteLength > 0
+  }
+
+  #setLetters(letters: GPUBufferBinding) {
+    const { walk, faces, draw } = this.#densityPipelines
+    if (!this.#densityMap) {
+      const counts = this.#storage(16 * 6 * DENSITY_SIZE ** 2)
+      const texture = this.#cubeMap(DENSITY_SIZE)
+      this.#densityMap = {
+        counts,
+        texture,
+        faces: this.#bind(faces, 0, { 1: this.#densityUniform, 3: counts }),
+        view: this.#bind(draw, 0, {
+          0: this.#frameUniform,
+          1: this.#limitUniform,
+          4: texture.createView({ dimension: 'cube' }),
+          5: this.#sampler,
+        }),
+      }
+    }
+    this.#walkBindings = this.#bind(walk, 0, { 1: this.#densityUniform, 2: letters, 3: this.#densityMap.counts })
+  }
+
+  // Follows some more random words, and adds where they lead to the density map.
+  #fillDensity(encoder: GPUCommandEncoder) {
+    const { counts, texture, faces } = this.#densityMap!
+    const look = this.#look!
+    const d = new Float32Array(DENSITY_FLOATS)
+    const u = new Uint32Array(d.buffer)
+    for (let i = 0; i < 4; i++) d.set(logLight(look.letters[i] ?? look.foreground), 4 * i)
+    u[16] = DENSITY_SIZE
+    u[17] = this.#batches
+    d[18] = DENSITY_POINTS * (this.#batches + 1)
+    u[19] = look.limitSetColor === 'generator' ? 1 : 0
+    d.set(look.foreground, 20)
+    this.#device.queue.writeBuffer(this.#densityUniform, 0, d)
+
+    if (this.#batches++ === 0) encoder.clearBuffer(counts)
+    const walk = encoder.beginComputePass()
+    walk.setPipeline(this.#densityPipelines.walk)
+    walk.setBindGroup(0, this.#walkBindings!)
+    walk.dispatchWorkgroups(DENSITY_GROUPS)
+    walk.end()
+    for (let face = 0; face < 6; face++) {
+      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: faceView(texture, face), loadOp: 'clear', storeOp: 'store' }] })
+      pass.setPipeline(this.#densityPipelines.faces)
+      pass.setBindGroup(0, faces)
+      pass.draw(3, 1, 0, face)
+      pass.end()
+    }
+  }
+
+  #cubeMap(size: number): GPUTexture {
+    return this.#device.createTexture({
+      size: [size, size, 6],
+      format: LIMIT_FORMAT,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+    })
   }
 
   #reportStatus() {
@@ -541,7 +640,7 @@ export class Renderer {
     const pointCount = domain.points.byteLength / 16
     u[24] = domain.steps.byteLength / 64
     u[25] = domain.faceCount
-    u[26] = look.limitSetVisibility === 'none' ? 0 : pointCount
+    u[26] = look.limitSetVisibility === 'none' ? 0 : this.#dense ? 1 : pointCount
     u[27] = look.limitSetColor === 'generator' ? 1 : 0
     l[28] = scale
     // One or two limit points would be easy to miss at the usual width.
@@ -560,7 +659,7 @@ export class Renderer {
 
   // Whether to carry on filling the store.
   #storeWanted(): boolean {
-    return this.#scale < 1 && !this.#moved && this.#storedStrips < STORE_STRIPS && !!this.#storeBindings
+    return this.#scale < 1 && !this.#dense && !this.#moved && this.#storedStrips < STORE_STRIPS && !!this.#storeBindings
       && this.#look!.limitSetVisibility !== 'none'
       // The group may be about to change again.
       && performance.now() - this.#lastDomain > SETTLE_MS
@@ -578,11 +677,7 @@ export class Renderer {
     const size = this.#storeSize
     if (this.#store?.texture.width !== size) {
       this.#store?.texture.destroy()
-      const texture = this.#device.createTexture({
-        size: [size, size, 6],
-        format: LIMIT_FORMAT,
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
-      })
+      const texture = this.#cubeMap(size)
       const view = this.#bind(this.#storedPipeline, 0, {
         0: this.#frameUniform,
         1: this.#limitUniform,
@@ -600,7 +695,7 @@ export class Renderer {
       const [top, bottom] = [strip, strip + 1].map(i => Math.round((size * i) / FACE_STRIPS))
       const pass = encoder.beginRenderPass({
         colorAttachments: [{
-          view: this.#store.texture.createView({ dimension: '2d', baseArrayLayer: face, arrayLayerCount: 1 }),
+          view: faceView(this.#store.texture, face),
           loadOp: strip === 0 ? 'clear' : 'load',
           storeOp: 'store',
         }],
@@ -615,7 +710,7 @@ export class Renderer {
 
   // Draws the limit set to its textures, at `scale` times the size of the canvas.
   // If given a strip, draws only that part and keeps the rest.
-  #drawLimit(encoder: GPUCommandEncoder, scale: number, stored = false, strip?: number) {
+  #drawLimit(encoder: GPUCommandEncoder, scale: number, source: 'exact' | 'stored' | 'density' = 'exact', strip?: number) {
     const { front, back } = this.#getTargets()
     const pass = encoder.beginRenderPass({
       colorAttachments: [front, back].map(t => ({
@@ -631,8 +726,13 @@ export class Renderer {
         const [top, bottom] = [strip, strip + 1].map(i => Math.round((height * i) / STRIPS))
         pass.setScissorRect(0, top, width, bottom - top)
       }
-      pass.setPipeline(stored ? this.#storedPipeline : this.#limitPipeline)
-      pass.setBindGroup(0, stored ? this.#store!.view : this.#limitBindings)
+      const [pipeline, bindings] = {
+        exact: [this.#limitPipeline, this.#limitBindings] as const,
+        stored: [this.#storedPipeline, this.#store?.view] as const,
+        density: [this.#densityPipelines.draw, this.#densityMap?.view] as const,
+      }[source]
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(0, bindings!)
       pass.draw(3)
     }
     pass.end()
@@ -641,7 +741,7 @@ export class Renderer {
   #drawStrip(strip: number) {
     if (strip === 0) this.#writeUniforms(this.#look!, 1)
     const encoder = this.#device.createCommandEncoder()
-    this.#drawLimit(encoder, 1, false, strip)
+    this.#drawLimit(encoder, 1, 'exact', strip)
     this.#submit(encoder)
   }
 
@@ -661,8 +761,8 @@ export class Renderer {
   }
 
   // Draws a frame, with the limit set at the given resolution. It is worked out
-  // exactly, or taken from the store, or its textures are ready and already hold it.
-  #draw(scale: number, source: 'exact' | 'stored' | 'ready' = 'exact') {
+  // exactly, or taken from the store or the density map, or its textures are ready and already hold it.
+  #draw(scale: number, source: 'exact' | 'stored' | 'density' | 'ready' = 'exact') {
     const look = this.#look!
     const device = this.#device
     const targets = this.#getTargets()
@@ -683,7 +783,8 @@ export class Renderer {
       pass.end()
     }
 
-    if (source !== 'ready') this.#drawLimit(encoder, scale, source === 'stored')
+    if (source === 'density' && this.#batches < DENSITY_BATCHES && look.limitSetVisibility !== 'none') this.#fillDensity(encoder)
+    if (source !== 'ready') this.#drawLimit(encoder, scale, source)
     if (source === 'exact' && this.#storeWanted()) this.#fillStore(encoder, MOVING_STORE_RATE)
 
     const [r, g, b] = look.background
@@ -748,6 +849,10 @@ export class Renderer {
     // Starting between the two limits, so it takes several frames to change again.
     this.#frameTime = TARGET_FRAME
   }
+}
+
+function faceView(cube: GPUTexture, face: number): GPUTextureView {
+  return cube.createView({ dimension: '2d', baseArrayLayer: face, arrayLayerCount: 1 })
 }
 
 // Column-major, with depth from 0 to 1.

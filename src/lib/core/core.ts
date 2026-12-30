@@ -39,6 +39,8 @@ export interface DomainResult {
   // Which steps to try where.
   grid: ArrayBuffer
   points: ArrayBuffer
+  // If the group isn't discrete, what to follow random words in to find the limit set.
+  letters: ArrayBuffer
   // If the domain isn't complete, this is for a polyhedron containing it. Empty if
   // the group isn't discrete, or no good base point was found.
   outline: ArrayBuffer

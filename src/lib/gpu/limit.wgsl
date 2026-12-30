@@ -381,3 +381,21 @@ fn storedFragment(@builtin(position) position: vec4f) -> Sides {
   if (hits.far > 0.0) { out.back = storedSurface(normalize(frame.eye + hits.far * hits.ray), hits.far, hits.facing); }
   return out;
 }
+
+// If the group isn't discrete, the cube map has how often random words lead to each place
+// instead, as colors multiplied by opacity. See density.wgsl.
+fn densitySurface(u: vec3f) -> vec4f {
+  let s = apply(Mat(limit.startAB, limit.startCD), fromSphere(u));
+  let found = textureSampleLevel(stored, stored_sampler, toSphere(s / length(s)), 0.0);
+  if (found.a == 0.0) { return vec4f(0.0); }
+  return vec4f(fog(found.rgb / found.a, u, 0.5) * found.a, found.a);
+}
+
+@fragment
+fn densityFragment(@builtin(position) position: vec4f) -> Sides {
+  var out: Sides;
+  let hits = castRay(position.xy);
+  if (hits.near > 0.0) { out.front = densitySurface(normalize(frame.eye + hits.near * hits.ray)); }
+  if (hits.far > 0.0) { out.back = densitySurface(normalize(frame.eye + hits.far * hits.ray)); }
+  return out;
+}

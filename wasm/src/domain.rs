@@ -18,6 +18,7 @@ use crate::discrete::{breaks_jorgensen, find_proof, find_proof_in_words, Proof};
 use crate::guess::{guess, Guess};
 use crate::math::*;
 use crate::tree::symmetric_generators;
+use crate::walk::{limits, Letter, Limits};
 use crate::word::{cancellations, Packed, Word};
 use std::{cell::Cell, collections::HashSet, f64::consts::PI};
 
@@ -52,8 +53,8 @@ const MAX_POINTS: usize = 64;
 const MIN_POINTS: usize = 16;
 /// How many places to choose those from.
 const SAMPLES: usize = 300;
-/// If the group isn't discrete there is no true picture, so it is kept cheap. (The
-/// same goes for when there is too much rounding error to tell.)
+/// If there is too much rounding error to tell whether the group is discrete, or it isn't,
+/// the faces are of little use, so there are only a few.
 const MAX_ROUGH_FACES: usize = 20;
 const MAX_ROUGH_STEPS: usize = 32;
 /// The most a sped-up step may move the origin (as cosh), to suit f32.
@@ -556,6 +557,9 @@ pub struct Domain {
     pub grid: Vec<u32>,
     /// Spinors of limit points. One of them is about as close as any to each point of D.
     pub points: Vec<[f32; 4]>,
+    /// If the group isn't discrete, there are no steps, and the limit set is found by
+    /// following random words in these. Empty if the points are all of the limit set.
+    pub letters: Vec<Letter>,
     /// The change of base point: the domain is for base⁻¹ G base.
     pub base: [f32; 8],
     /// Whether the face pairing closed up, so the group is discrete.
@@ -577,7 +581,11 @@ pub struct Domain {
     pub outline: Vec<Rim>,
 }
 
-fn pack(m: &M) -> [f32; 8] {
+pub(crate) fn pack_spinor(s: &Spinor) -> [f32; 4] {
+    [s[0].re as f32, s[0].im as f32, s[1].re as f32, s[1].im as f32]
+}
+
+pub(crate) fn pack(m: &M) -> [f32; 8] {
     let mut out = [0.0; 8];
     for i in 0..4 {
         out[2 * i] = m.0[i].re as f32;
@@ -958,6 +966,14 @@ impl Domain {
             let det = m.det().norm_sq().sqrt();
             det.is_finite() && 8.0 * f64::EPSILON * m.size().powi(2) <= 1e-3 * det.max(1e-10)
         };
+        let not_discrete = |proof: Proof| {
+            let (points, letters) = match limits(input) {
+                Limits::Few(points) => (points, vec![]),
+                Limits::Many(letters) => (vec![], letters),
+            };
+            let points = points.iter().map(pack_spinor).collect();
+            Domain { proof: Some(proof), points, letters, base: pack(&M::ID), ..Domain::default() }
+        };
         // Written so that NaN counts as too much error.
         let within = |max: f64| gens.iter().all(|g| g.0.err <= max) && input.iter().all(has_det);
         if !within(MAX_ROUGH_ERROR) {
@@ -998,7 +1014,10 @@ impl Domain {
         let known: Vec<Approx> =
             closure.active.iter().map(Element::approx).chain(closure.fixing).map(|g| base.mul(&g).mul(&base.inv())).collect();
         let proof = if closure.complete { None } else { proof.or(closure.proof).or_else(|| find_proof(&plain, &known)) };
-        let undecided = !closure.complete && !closure.bad_base && proof.is_none();
+        if let Some(proof) = proof {
+            return not_discrete(proof);
+        }
+        let undecided = !closure.complete && !closure.bad_base;
         // One of each pair of inverses.
         let pair: Vec<Approx> = plain.iter().step_by(2).copied().collect();
         let class = closure.complete.then(|| classify(&closure.poly, &closure.active, &pair, closure.poly.is_inside_ball()));
@@ -1008,7 +1027,7 @@ impl Domain {
         } else {
             None
         };
-        Domain { proof, class, guess, ..Domain::from_closure(closure, base.m, proof.is_some()) }
+        Domain { class, guess, ..Domain::from_closure(closure, base.m, false) }
     }
 
     fn from_closure(Closure { poly, mut active, complete, bad_base, .. }: Closure, base: M, rough: bool) -> Domain {
@@ -1072,15 +1091,13 @@ impl Domain {
             steps,
             words: words.0,
             face_count,
-            points: points
-                .iter()
-                .map(|s| [s[0].re as f32, s[0].im as f32, s[1].re as f32, s[1].im as f32])
-                .collect(),
+            points: points.iter().map(pack_spinor).collect(),
             base: pack(&base),
             complete,
             full,
             cusp_count,
             outline: if !rough && !bad_base { poly.outline() } else { vec![] },
+            letters: vec![],
             proof: None,
             imprecise: false,
             class: None,
