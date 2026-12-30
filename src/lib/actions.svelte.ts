@@ -3,7 +3,7 @@ import { cequal, type CMat } from './math/math'
 import { useAnimationTimer } from './utils/useAnimationTimer.svelte'
 
 // How long a whole path takes, in milliseconds, and how many steps it has.
-const DURATION = 7000
+const DURATION = 5000
 const STEPS = 480
 // The most to move by at once, so that it doesn't jump if the page was hidden.
 const MAX_FRAME = 100
