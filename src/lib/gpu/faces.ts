@@ -111,15 +111,17 @@ const PAIR_EPS = 1e-4
 
 // The faces of a domain. If it isn't finished, they are those found so far.
 export function readFaces(domain: DomainResult): Face[] {
-  const steps = new Float32Array(domain.steps)
+  const elements = new Float64Array(domain.elements)
   const refs = new Uint32Array(domain.steps)
   const letters = new Uint32Array(domain.words)
   const read = (at: number, count: number) =>
     Array.from({ length: Math.min(count, WORD_LETTERS) }, (_, i) => (letters[at + (i >> 4)] >>> (2 * (i & 15))) & 3).join('')
   const found: Face[] = Array.from({ length: domain.faceCount }, (_, i) => {
-    const s = steps.subarray(16 * i, 16 * i + 16)
-    // The face is halfway between the middle and this point of its orbit.
-    const [x, y, z] = [-s[1], -s[2], -s[3]]
+    const element = mnormalize([0, 2, 4, 6].map(j => ({ re: elements[8 * i + j], im: elements[8 * i + j + 1] })) as CMat)
+    const pairing = lorentz(element)
+    // The face is halfway between the middle and this point of its orbit, which the element takes to
+    // the middle.
+    const [x, y, z] = [-pairing[3], -pairing[7], -pairing[11]]
     // This is t - 1. If the point is close to the middle, t itself is rounded too much for that.
     const square = x * x + y * y + z * z
     const rise = square / (Math.sqrt(1 + square) + 1)
@@ -127,8 +129,7 @@ export function readFaces(domain: DomainResult): Face[] {
     const [at, inverseAt, , known] = refs.subarray(16 * i + 12, 16 * i + 16)
     const own = read(at, known & 0xffff)
     const word = firstWord(own, read(inverseAt, known >>> 16))
-    const element = mnormalize([4, 6, 8, 10].map(j => ({ re: s[j], im: s[j + 1] })) as CMat)
-    return { normal: times([x, y, z, rise], 1 / Math.sqrt(2 * rise)), element, pairing: lorentz(element), word, first: own === word }
+    return { normal: times([x, y, z, rise], 1 / Math.sqrt(2 * rise)), element, pairing, word, first: own === word }
   })
   // Rounding error can give the same face twice if the domain isn't finished.
   const near = (a: Point, b: Point, eps: number) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 + (a[3] - b[3]) ** 2 < (eps * a[3]) ** 2 + eps ** 2
@@ -162,50 +163,64 @@ export function domainLines(faces: Face[], shortest = 1e-3): Line[] {
   const out: Line[] = []
   const normals = faces.map(f => f.normal)
   const middles: Point[] = []
-  // The part in the domain of the line where these planes meet.
+  const flat = Float64Array.from(normals.flat())
+  // The part in the domain of the line where these planes meet. Most pairs of planes have none, and
+  // there are many of them, so this makes no arrays until it finds some.
   const add = (a: Point, b: Point, axis: boolean, sides: [Face, Face]) => {
-    const cosine = product(a, b)
-    if (1 - cosine * cosine < 1e-9) return
+    const [a0, a1, a2, a3] = a
+    const [b0, b1, b2, b3] = b
+    const cosine = a0 * b0 + a1 * b1 + a2 * b2 - a3 * b3
+    const sine = 1 - cosine * cosine
+    if (sine < 1e-9) return
     // The nearest point of the line to the middle of the domain, by removing the normals.
-    const e = times(plus(b, a, -cosine), 1 / Math.sqrt(1 - cosine * cosine))
-    const project = (p: Point) => plus(plus(p, a, -product(p, a)), e, -product(p, e))
-    let p = project([0, 0, 0, 1])
-    p = times(p, 1 / Math.sqrt(-product(p, p)))
-    const d = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]
-      .map(v => project(v)).map(v => plus(v, p, product(v, p)))
-      .reduce((v, w) => (product(w, w) > product(v, v) ? w : v))
-    const along = times(d, 1 / Math.sqrt(product(d, d)))
+    const s = (b3 - cosine * a3) / sine
+    const r = a3 - cosine * s
+    let [p0, p1, p2, p3] = [r * a0 + s * b0, r * a1 + s * b1, r * a2 + s * b2, 1 + r * a3 + s * b3]
+    const size = 1 / Math.sqrt(p3 * p3 - p0 * p0 - p1 * p1 - p2 * p2)
+    p0 *= size
+    p1 *= size
+    p2 *= size
+    p3 *= size
+    // At right angles to all three. It has no t part, as that point is the nearest.
+    let [d0, d1, d2] = [a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0]
+    const length = Math.hypot(d0, d1, d2)
+    d0 /= length
+    d1 /= length
+    d2 /= length
+    // Other faces can touch the edge, up to rounding error.
+    const slack = 1e-5 * p3
     let [low, high] = [-1, 1]
-    for (const n of normals) {
-      // Other faces can touch the edge, up to rounding error.
-      const slack = 1e-5 * p[3]
-      const [at, speed] = [product(n, p) - slack, product(n, along)]
+    for (let k = 0; k < flat.length; k += 4) {
+      const at = flat[k] * p0 + flat[k + 1] * p1 + flat[k + 2] * p2 - flat[k + 3] * p3 - slack
+      const speed = flat[k] * d0 + flat[k + 1] * d1 + flat[k + 2] * d2
       if (Math.abs(speed) < slack) {
         if (at > 0) return
       } else if (speed > 0) high = Math.min(high, -at / speed)
       else low = Math.max(low, -at / speed)
       if (high - low < shortest) return
     }
+    const [p, along] = [[p0, p1, p2, p3], [d0, d1, d2, 0]]
     // If more than two faces meet there, it is found more than once.
-    const middle = plus(p, along, (low + high) / 2)
-    const size = Math.sqrt(-product(middle, middle)) || 1
-    if (middles.some(m => Math.hypot(...m.map((x, i) => x - middle[i] / size)) < 1e-3 * m[3])) {
+    const between = plus(p, along, (low + high) / 2)
+    const middle = times(between, 1 / (Math.sqrt(-product(between, between)) || 1))
+    if (middles.some(m => Math.hypot(m[0] - middle[0], m[1] - middle[1], m[2] - middle[2], m[3] - middle[3]) < 1e-3 * m[3])) {
       if (!axis) return
     }
-    middles.push(times(middle, 1 / size))
+    middles.push(middle)
     out.push({ p, d: along, low, high, axis, faces: sides })
   }
   faces.forEach((face, i) => {
     const { normal, element, pairing } = face
-    for (const [j, other] of normals.entries()) {
-      if (j <= i) continue
+    const turning = turns(element)
+    const image = times(apply(pairing, normal), -1)
+    for (let j = i + 1; j < faces.length; j++) {
+      const other = normals[j]
       // The faces on each side of an axis are paired.
-      const image = times(apply(pairing, normal), -1)
-      add(normal, other, Math.hypot(...image.map((x, k) => x - other[k])) < 1e-3 && turns(element), [face, faces[j]])
+      add(normal, other, turning && Math.hypot(...image.map((x, k) => x - other[k])) < 1e-3, [face, faces[j]])
     }
     // A half turn swaps the sides of its axis within the face, so it moves the middle of the
     // domain straight across it.
-    if (turns(element) && Math.hypot(element[0].re + element[3].re) < 1e-4) {
+    if (turning && Math.hypot(element[0].re + element[3].re) < 1e-4) {
       const [r, s] = halfTurn(pairing)
       if (r && s) add(r, s, true, [face, face])
     }

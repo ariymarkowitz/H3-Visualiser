@@ -610,6 +610,8 @@ pub struct Domain {
     pub openings: Vec<Opening>,
     /// Planes that would cut it next. What is outside any of them isn't in the domain.
     pub cuts: Vec<[f32; 4]>,
+    /// The elements of the faces, as in the steps but more precise.
+    pub elements: Vec<[f64; 8]>,
 }
 
 pub(crate) fn pack_spinor(s: &Spinor) -> [f32; 4] {
@@ -1177,6 +1179,7 @@ impl Domain {
             outline: if !rough && !bad_base { poly.outline() } else { vec![] },
             cuts: if !complete && !rough && !bad_base { poly.next_cuts(&active) } else { vec![] },
             openings: if !rough && !bad_base { openings(&active) } else { vec![] },
+            elements: active.iter().map(|e| e.m.inv().0).map(|m| std::array::from_fn(|i| if i % 2 == 0 { m[i / 2].re } else { m[i / 2].im })).collect(),
             letters: vec![],
             proof: None,
             imprecise: false,

@@ -69,6 +69,8 @@ export interface DomainResult {
   unfinished: number
   // Planes that would cut it next.
   cuts: ArrayBuffer
+  // The elements that give the faces, in the same order as the steps but more precise.
+  elements: ArrayBuffer
   base: number[]
   faceCount: number
   // Whether a Dirichlet domain was found, so the group is discrete.

@@ -1,7 +1,8 @@
 import type { DomainResult } from '../core/core'
 import { lorentz } from '../math/h3-math'
 import { cconj, cmul, cnorm, cnormsq, csqrt, csub, det, minv, mmul, mnormalize, type CMat } from '../math/math'
-import { apply, AXIS_COLOR, column, compose, domainLines, negated, plus, product, readFaces, times, turns, UNFINISHED_COLOR, wordColor, type Face, type Line, type Matrix, type Point, type Rod } from './faces'
+import { apply, AXIS_COLOR, column, compose, domainLines, negated, plus, product, readFaces, times, turns, wordColor, type Face, type Line, type Matrix, type Point, type Rod } from './faces'
+import { Frames, inverse, seenFrom } from './frames'
 import insideCode from './inside.wgsl?raw'
 import type { RGB } from './renderer'
 
@@ -12,8 +13,8 @@ interface Colors {
 }
 
 const TAN_HALF_FOV = 0.8
-const UNIFORM_FLOATS = 36
-const FACE_FLOATS = 28
+const UNIFORM_FLOATS = 20
+const FRAME_FLOATS = 44
 const PIECE_FLOATS = 16
 // These two match inside.wgsl.
 const EDGE_RADIUS = 0.022
@@ -126,6 +127,7 @@ export class InsideView {
   #sky: GPUBuffer
 
   #faces: Face[] = []
+  #frames: Frames | undefined
   // If the domain is unfinished, the parts of it past these planes are walled off, and so are those
   // further than #reach from the middle towards an unfinished place on the sphere.
   #walls: Point[] = []
@@ -239,33 +241,32 @@ export class InsideView {
       meeting.get(a)!.add(b)
       meeting.get(b)!.add(a)
     }
+    const frames = new Frames(this.#faces, this.#walls, lines)
+    this.#frames = frames
     // The planes that meet each face.
     const neighbors: number[] = []
-    // Adds to the list, and returns where they are in it.
-    const list = (normals: Point[]) => {
+    // The camera's frame isn't on a face, and its place is set for each picture.
+    const data = Array<number>(FRAME_FLOATS).fill(0)
+    this.#faces.forEach((face, i) => {
+      const { normal, element, pairing, pair, word } = face
+      const frame = frames.frames[i]
       const start = neighbors.length / 4
-      for (const n of normals) neighbors.push(...negated(n))
-      return [start, start + normals.length, 0, 0]
-    }
-    const faces = this.#faces.map(face => {
-      const { normal, element, pairing, word } = face
+      for (const f of meeting.get(face)!) neighbors.push(...negated(seenFrom(frame, f.normal)))
       const rotation = turns(element) ? 1 - (element[0].re + element[3].re) ** 2 / 4 : 0
-      return [...negated(normal), ...wordColor(word), rotation, ...pairing, ...list([...meeting.get(face)!].map(f => f.normal))]
+      const turn = compose(inverse(frame), compose(pairing, frame))
+      const next = pair ? this.#faces.indexOf(pair) + 1 : -1
+      data.push(...frame, ...negated(seenFrom(frame, normal)), ...wordColor(word), rotation, ...turn, start, neighbors.length / 4, next, 0)
     })
-    for (const wall of this.#walls) {
-      const others = [...this.#faces.map(f => f.normal), ...this.#walls.filter(w => w !== wall)]
-      faces.push([...negated(wall), ...UNFINISHED_COLOR, -1, ...Array(16).fill(0), ...list(others)])
-    }
-    faces.sort((a, b) => b[3] - a[3])
     for (const buffer of this.#buffers) buffer.destroy()
-    this.#buffers = [faces.flat(), pieces, this.#openings, neighbors].map(data => {
-      const buffer = this.#device.createBuffer({ size: 4 * Math.max(data.length, FACE_FLOATS), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-      this.#device.queue.writeBuffer(buffer, 0, new Float32Array(data))
+    this.#buffers = [data, pieces, this.#openings, neighbors, frames.exits, frames.steps, frames.nearby].map(data => {
+      // A binding can't be empty, so there is room for at least one of each.
+      const buffer = this.#device.createBuffer({ size: 4 * Math.max(data.length, FRAME_FLOATS), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      this.#device.queue.writeBuffer(buffer, 0, data instanceof Uint32Array ? data : Float32Array.from(data))
       return buffer
     })
     this.#device.queue.writeBuffer(this.#sky, 0, this.#skyMap(colors.background, landmarks(gens)))
-    const [faceBuffer, pieceBuffer, openingBuffer, neighborBuffer] = this.#buffers
-    const bound = { 0: this.#uniform, 1: faceBuffer, 2: pieceBuffer, 3: this.#sky, 6: openingBuffer, 7: neighborBuffer }
+    const [frameBuffer, pieceBuffer, openingBuffer, neighborBuffer, exits, steps, nearby] = this.#buffers
+    const bound = { 0: this.#uniform, 1: frameBuffer, 2: pieceBuffer, 3: this.#sky, 6: openingBuffer, 7: neighborBuffer, 8: exits, 9: steps, 10: nearby }
     this.#bindings = this.#device.createBindGroup({
       layout: this.#pipeline.getBindGroupLayout(0),
       entries: Object.entries(bound).map(([binding, buffer]) => ({ binding: +binding, resource: { buffer } })),
@@ -338,7 +339,8 @@ export class InsideView {
     const [r, g, b] = colors.background
     const clearValue = { r, g, b, a: 1 }
     const canvas = { view: this.#context.getCurrentTexture().createView(), clearValue, loadOp: 'clear' as const, storeOp: 'store' as const }
-    if (!this.#bindings) {
+    const frames = this.#frames
+    if (!this.#bindings || !frames) {
       encoder.beginRenderPass({ colorAttachments: [canvas] }).end()
       return encoder
     }
@@ -347,16 +349,22 @@ export class InsideView {
     const [width, height] = [this.#canvas.width, this.#canvas.height].map(n => Math.ceil(n * scale))
     const f = new Float32Array(UNIFORM_FLOATS)
     const u = new Uint32Array(f.buffer)
-    f.set([...column(this.#pose, 0), ...column(this.#pose, 1), ...times(column(this.#pose, 2), -1), ...column(this.#pose, 3)], 0)
-    f.set([...colors.background, (2 * TAN_HALF_FOV) / height, ...colors.foreground], 16)
-    u[23] = this.#faces.length + this.#walls.length
-    f.set([width, height], 24)
-    u[26] = this.#loopCount
-    u[32] = this.#pieceCount
-    u[33] = this.#unfinished
-    f[34] = this.#reach && Math.cosh(this.#reach)
-    u[27] = samples
-    f.set(negated(this.#vertex), 28)
+    f.set([...colors.background, (2 * TAN_HALF_FOV) / height, ...colors.foreground], 0)
+    u[7] = frames.count
+    f.set([width, height], 8)
+    u[10] = this.#loopCount
+    u[11] = samples
+    f.set(negated(this.#vertex), 12)
+    u[16] = this.#pieceCount
+    u[17] = this.#unfinished
+    f[18] = this.#reach && Math.cosh(this.#reach)
+    const camera = frames.setCamera(this.#pose)
+    const [frameBuffer, , , , exits, steps, nearby] = this.#buffers
+    this.#device.queue.writeBuffer(frameBuffer, 0, new Float32Array(this.#pose))
+    this.#device.queue.writeBuffer(exits, 0, camera.exits)
+    this.#device.queue.writeBuffer(steps, 0, camera.steps)
+    this.#device.queue.writeBuffer(nearby, 0, camera.ranges)
+    this.#device.queue.writeBuffer(nearby, 4 * camera.start, camera.lists)
     this.#device.queue.writeBuffer(this.#uniform, 0, f)
 
     const pass = encoder.beginRenderPass({
@@ -717,12 +725,13 @@ export class InsideView {
 
   // Whether a point is towards an unfinished opening from the middle. This matches inside.wgsl.
   #isUnfinished(p: Point): boolean {
-    const v = times(p.slice(0, 3), 1 / Math.hypot(p[0], p[1], p[2]))
+    const size = Math.hypot(p[0], p[1], p[2])
+    const v = times(p.slice(0, 3), 1 / size)
     let [nearest, unfinished] = [4, false]
     for (let i = 0; i < this.#openings.length; i += 12) {
       const [x, y, z, off, a, b, c, extent] = this.#openings.subarray(i, i + 8)
       const height = Math.max(-1, Math.min(1, x * v[0] + y * v[1] + z * v[2]))
-      if (height >= off) return false
+      if (height >= off * (p[3] / size) + 1e-6) return false
       const side = [v[0] - height * x, v[1] - height * y, v[2] - height * z]
       if (side[0] * a + side[1] * b + side[2] * c < extent * Math.hypot(...side)) continue
       const away = Math.acos(height) - Math.acos(off)

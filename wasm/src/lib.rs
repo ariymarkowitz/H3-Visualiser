@@ -91,6 +91,7 @@ getters! {
     opening_count: usize = |s| s.domain.openings.len();
     cuts_ptr: *const [f32; 4] = |s| s.domain.cuts.as_ptr();
     cut_count: usize = |s| s.domain.cuts.len();
+    elements_ptr: *const [f64; 8] = |s| s.domain.elements.as_ptr();
     base_ptr: *const f32 = |s| s.domain.base.as_ptr();
     domain_complete: bool = |s| s.domain.complete;
     // 0 if there is none.
