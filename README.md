@@ -24,7 +24,7 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
 - The 'Example' dropdown loads an example pair of generators. 'Figure-eight knot fibre' and 'Singly degenerate group' are geometrically infinite, so they have only an approximate Dirichlet domain, and small parts of their limit sets are missing.
 
-- The 'Limit set colour' dropdown chooses how the limit set is coloured. 'By generator' colours each part by the first letter of the words leading to it, so the parts coloured for a generator g are where g maps the rest of the limit set (all but the part for its inverse). Later letters shift the colour slightly. If the group has relations, a point can have several such words, and one is chosen.
+- The 'Limit set colour' dropdown chooses how the limit set is coloured. 'By generator' colours each part by the first letter of the words leading to it, so the parts coloured for a generator g are where g maps the rest of the limit set (all but the part for its inverse). The next two letters shift the colour slightly, mixing roughly as paints do. If the group has relations, a point can have several such words, and one is chosen.
 
 - The 'Limit set visibility' dropdown hides the limit set, or draws it partly or fully opaque. 'Partial' lets the graph show through, which is useful when the limit set is the whole sphere and hides it.
 

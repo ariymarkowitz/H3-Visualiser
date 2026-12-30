@@ -47,6 +47,13 @@ export interface Status {
   fullSphere: boolean
 }
 
+// The log of the amount of light in each channel of an sRGB color. No paint is perfectly
+// pure, and a channel at 0 would stay there whatever it was mixed with.
+const MIN_LIGHT = 0.02
+function logLight(color: RGB): RGB {
+  return color.map(x => Math.log(Math.max(MIN_LIGHT, x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4))) as RGB
+}
+
 const SAMPLES = 4
 const DEPTH_FORMAT = 'depth24plus'
 const LIMIT_FORMAT = 'rgba8unorm'
@@ -526,7 +533,7 @@ export class Renderer {
     const base = [0, 2, 4, 6].map(i => ({ re: b[i], im: b[i + 1] })) as CMat
     const toDomain = mmul(transform, base)
     l.set(minv(toDomain).flatMap(z => [z.re, z.im]), 0)
-    for (let i = 0; i < 4; i++) l.set(look.letters[i] ?? look.foreground, 8 + 4 * i)
+    for (let i = 0; i < 4; i++) l.set(logLight(look.letters[i] ?? look.foreground), 8 + 4 * i)
     const pointCount = domain.points.byteLength / 16
     u[24] = domain.steps.byteLength / 64
     u[25] = domain.faceCount

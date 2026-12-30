@@ -29,7 +29,7 @@ struct Limit {
   // base point to the origin.
   startAB: vec4f,
   startCD: vec4f,
-  // Colors for g₁, g₁⁻¹, g₂, g₂⁻¹.
+  // Colors for g₁, g₁⁻¹, g₂, g₂⁻¹, as the logs of the amounts of light.
   letters: array<vec4f, 4>,
   // The faces of D come first in the steps, then the shortcuts.
   stepCount: u32,
@@ -155,7 +155,8 @@ fn append(product: ptr<function, Product>, step: u32) {
   (*product).count = count;
 }
 
-// The first letter sets the color, and later ones shift it by less and less.
+// The first letter sets the color, and later ones shift it by less and less. They mix
+// roughly as paints do, by multiplying the amounts of light: averaging the logs.
 fn productColor(product: ptr<function, Product>) -> vec3f {
   var weights = array<f32, 3>(1.0, 0.2, 0.08);
   var color = vec3f(0.0);
@@ -169,7 +170,8 @@ fn productColor(product: ptr<function, Product>) -> vec3f {
     }
   }
   if (found == 0u) { return frame.foreground; }
-  return color;
+  let light = exp(color);
+  return select(1.055 * pow(light, vec3f(1.0 / 2.4)) - 0.055, 12.92 * light, light <= vec3f(0.0031308));
 }
 
 struct Address {
