@@ -229,7 +229,7 @@ impl Approx {
 
     pub fn mul(&self, o: &Approx) -> Approx {
         let (a, b) = (self.m.size(), o.m.size());
-        Approx { m: self.m.mul(&o.m), err: a * o.err + b * self.err + 4.0 * f64::EPSILON * a * b }
+        Approx { m: self.m.mul(&o.m), err: a * o.err + b * self.err + self.err * o.err + 4.0 * f64::EPSILON * a * b }
     }
 
     pub fn inv(&self) -> Approx {

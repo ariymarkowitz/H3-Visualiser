@@ -54,7 +54,7 @@ fn is_infinite_rotation(g: &Approx) -> bool {
 
 /// Whether the pair breaks the inequality by more than the error in them allows.
 /// (Written so that NaN never does.)
-fn breaks_jorgensen(a: &Approx, b: &Approx) -> bool {
+pub fn breaks_jorgensen(a: &Approx, b: &Approx) -> bool {
     let first = a.m.disc().norm_sq().sqrt();
     if !(first < 1.0 - MARGIN && a.cosh() * b.cosh() <= MAX_COSH) {
         return false;

@@ -221,15 +221,44 @@ fn proofs_of_indiscreteness_are_sound() {
     println!("random groups: {domains} with a domain, {proofs} proved indiscrete, {neither} undecided; slowest {:.0} ms", 1e3 * worst);
 }
 
-/// Applies random Nielsen moves, which change the generators but not the group.
+/// A number with twice the digits: the sum of two, the second much smaller.
+#[derive(Clone, Copy)]
+struct Double(f64, f64);
+
+impl Double {
+    fn add(self, o: Double) -> Double {
+        let sum = self.0 + o.0;
+        let part = sum - self.0;
+        let low = (self.0 - (sum - part)) + (o.0 - part) + self.1 + o.1;
+        Double(sum + low, low - ((sum + low) - sum))
+    }
+    fn mul(self, o: Double) -> Double {
+        let product = self.0 * o.0;
+        let low = self.0.mul_add(o.0, -product) + self.0 * o.1 + self.1 * o.0;
+        Double(product + low, low - ((product + low) - product))
+    }
+    fn neg(self) -> Double {
+        Double(-self.0, -self.1)
+    }
+}
+
+/// Applies random Nielsen moves, which change the generators but not the group. The
+/// entries can grow on the way and then cancel, so without the extra digits the result
+/// could generate another group.
 fn scramble(g: &[M; 2], moves: usize, seed: &mut u64) -> [M; 2] {
-    let mut g = g.map(|m| m.normalized().unwrap());
+    type Z = [Double; 2];
+    let add = |a: Z, b: Z| [a[0].add(b[0]), a[1].add(b[1])];
+    let times = |a: Z, b: Z| [a[0].mul(b[0]).add(a[1].mul(b[1]).neg()), a[0].mul(b[1]).add(a[1].mul(b[0]))];
+    let neg = |a: Z| a.map(Double::neg);
+    let mul = |a: [Z; 4], b: [Z; 4]| [(0, 0), (0, 1), (2, 0), (2, 1)].map(|(i, j)| add(times(a[i], b[j]), times(a[i + 1], b[j + 2])));
+    let mut g = g.map(|m| m.normalized().unwrap().0.map(|z| [Double(z.re, 0.0), Double(z.im, 0.0)]));
     for _ in 0..moves {
         let i = (random(seed) < 0.0) as usize;
-        let s = if random(seed) < 0.0 { g[1 - i].inv() } else { g[1 - i] };
-        g[i] = if random(seed) < 0.0 { g[i].mul(&s) } else { s.mul(&g[i]) };
+        let s = g[1 - i];
+        let s = if random(seed) < 0.0 { [s[3], neg(s[1]), neg(s[2]), s[0]] } else { s };
+        g[i] = if random(seed) < 0.0 { mul(g[i], s) } else { mul(s, g[i]) };
     }
-    g
+    g.map(|m| M(m.map(|z| c(z[0].0, z[1].0))))
 }
 
 /// The percentage of the sphere inside every face.
@@ -384,6 +413,32 @@ fn classes() {
     }
     println!("classes: {} groups, {wrong} wrong", 2 * cases.len());
     assert_eq!(wrong, 0);
+}
+
+/// Groups on two parabolics, near the edge of the discrete ones.
+#[test]
+fn near_the_edge() {
+    let pair = |x: f64, y: f64| [m([r(1.), r(1.), r(0.), r(1.)]), m([r(1.), r(0.), (x, y), r(1.)])];
+    // The first of these are known not to be discrete, from exact arithmetic.
+    for y in [-1.25, -1.2505, -1.251, -1.2515] {
+        assert_eq!(Domain::build(&pair(1.4, y)).proof, Some(Proof::Jorgensen), "{y}");
+    }
+    for (x, y) in [(1.4, -1.252), (1.395830, -1.252571), (1.403356, -1.254558)] {
+        assert!(Domain::build(&pair(x, y)).complete, "{x} {y}");
+    }
+    let results: Vec<[usize; 3]> = std::thread::scope(|s| {
+        let check = |part: usize| (0..600).map(move |k| 6 * k + part).fold([0; 3], |[complete, proved, neither], k| {
+            let d = Domain::build(&pair(1.3 + 0.004 * (k / 60) as f64, -1.36 + 0.004 * (k % 60) as f64));
+            assert!(!(d.complete && d.proof.is_some()));
+            let (a, b) = (d.complete as usize, d.proof.is_some() as usize);
+            [complete + a, proved + b, neither + 1 - a - b]
+        });
+        let threads: Vec<_> = (0..6).map(|part| s.spawn(move || check(part))).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let [complete, proved, neither] = [0, 1, 2].map(|i| results.iter().map(|r| r[i]).sum::<usize>());
+    println!("two parabolics: {complete} with a domain, {proved} proved indiscrete, {neither} undecided");
+    assert!(neither < 36);
 }
 
 #[test]

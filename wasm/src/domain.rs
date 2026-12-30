@@ -14,11 +14,11 @@
 //! the copies of D around each edge also fit together exactly.
 
 use crate::classify::{classify, Class};
-use crate::discrete::{find_proof, find_proof_in_words, Proof};
+use crate::discrete::{breaks_jorgensen, find_proof, find_proof_in_words, Proof};
 use crate::guess::{guess, Guess};
 use crate::math::*;
 use crate::tree::symmetric_generators;
-use std::{collections::HashSet, f64::consts::PI};
+use std::{cell::Cell, collections::HashSet, f64::consts::PI};
 
 const PLANE_EPS: f64 = 1e-10;
 /// Faces that only just reach into the ball are treated as missing it. Faces
@@ -101,6 +101,7 @@ fn bisector(m: &M) -> (V3, f64, f64) {
     (scale(v, 1.0 / len), (t - 1.0) / len, t)
 }
 
+#[derive(Clone)]
 pub(crate) struct Face {
     /// None for the faces of the box that D is cut from.
     pub element: Option<Element>,
@@ -561,6 +562,8 @@ struct Closure {
     bad_base: bool,
     /// The last such element found.
     fixing: Option<Approx>,
+    /// Proof that the group isn't discrete, if one came up.
+    proof: Option<Proof>,
 }
 
 /// Shortens the generators, which should include inverses: x becomes sx or xs for
@@ -606,6 +609,7 @@ fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
     let mut poly = Polyhedron::new();
     let mut next_id = 0;
     let mut fixing: Option<Approx> = None;
+    let proof = Cell::new(None);
     let mut add = |poly: &mut Polyhedron, m: Approx, word: Word| {
         let cosh = m.cosh();
         if cosh < MIN_COSH {
@@ -618,6 +622,12 @@ fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
             let e = Element::new(next_id, m, word);
             next_id += 1;
             if poly.is_cut_by(e.n, e.off) {
+                // Checked now, as in a group that isn't discrete it is soon replaced by
+                // shorter elements, with more error.
+                let g = e.approx();
+                if proof.get().is_none() && gens.iter().any(|(s, _)| breaks_jorgensen(s, &g) || breaks_jorgensen(&g, s)) {
+                    proof.set(Some(Proof::Jorgensen));
+                }
                 poly.cut(e);
             }
         }
@@ -633,7 +643,7 @@ fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
     let mut every = false;
     'search: for _ in 0..MAX_ROUNDS {
         let active = poly.active();
-        if active.len() > max_active {
+        if active.len() > if proof.get().is_some() { MAX_ROUGH_FACES } else { max_active } {
             break;
         }
         let pairs = if every {
@@ -706,7 +716,7 @@ fn close_up(gens: &[(Approx, Word)], max_active: usize) -> Closure {
     active.sort_by(|a, b| a.cosh.total_cmp(&b.cosh));
     let bad_base = fixing.is_some();
     let complete = complete && !bad_base;
-    Closure { poly, active, complete, bad_base, fixing }
+    Closure { poly, active, complete, bad_base, fixing, proof: proof.get() }
 }
 
 /// The points of D equivalent to a point on its boundary.
@@ -822,7 +832,7 @@ impl Domain {
             let base = Approx::rounded(translation(n, d));
             let moved: Vec<_> = gens.iter().map(|(g, w)| (base.inv().mul(g).mul(&base), w.clone())).collect();
             let closure = close_up(&moved, max_active);
-            let done = closure.complete || !closure.bad_base;
+            let done = closure.complete || !closure.bad_base || closure.proof.is_some();
             if done || first.is_none() {
                 first = Some((closure, base));
             }
@@ -837,7 +847,7 @@ impl Domain {
         }
         let known: Vec<Approx> =
             closure.active.iter().map(Element::approx).chain(closure.fixing).map(|g| base.mul(&g).mul(&base.inv())).collect();
-        let proof = if closure.complete { None } else { proof.or_else(|| find_proof(&plain, &known)) };
+        let proof = if closure.complete { None } else { proof.or(closure.proof).or_else(|| find_proof(&plain, &known)) };
         let undecided = !closure.complete && !closure.bad_base && proof.is_none();
         // One of each pair of inverses.
         let pair: Vec<Approx> = plain.iter().step_by(2).copied().collect();
