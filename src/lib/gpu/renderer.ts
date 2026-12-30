@@ -113,6 +113,8 @@ const MIN_EDGES = 60_000
 // can take several frames' worth of time, so it is done in strips, one per frame,
 // and dropped if anything moves.
 const SETTLE_MS = 120
+// How often to have the browser check for finished work.
+const PROMPT_MS = 4
 const STRIPS = 12
 
 // If the limit set is too slow to draw at full resolution, it is also stored on a
@@ -276,6 +278,7 @@ export class Renderer {
   #lastMotion = 0
   #lastFrame = 0
   #inFlight = 0
+  #prompting = false
   #disposed = false
 
   static async create(canvas: HTMLCanvasElement): Promise<Renderer> {
@@ -1180,6 +1183,7 @@ export class Renderer {
     const start = performance.now()
     this.#device.queue.submit([encoder.finish()])
     this.#inFlight++
+    this.#prompt()
     this.#device.queue.onSubmittedWorkDone().then(() => {
       this.#inFlight--
       // Not counting the wait for the frame before.
@@ -1188,6 +1192,18 @@ export class Renderer {
       this.#lastDone = now
       if (!this.#disposed) ondone?.(time)
     })
+  }
+
+  // Firefox only checks for finished work ten times a second, unless it is given more. Without this, frames
+  // seem to take up to that long, and wait for each other.
+  #prompt() {
+    if (this.#prompting) return
+    this.#prompting = true
+    const timer = setInterval(() => {
+      if (this.#inFlight > 0 && !this.#disposed) return this.#device.queue.submit([])
+      clearInterval(timer)
+      this.#prompting = false
+    }, PROMPT_MS)
   }
 
   // Draws a frame, with the limit set at the given resolution. It is worked out
