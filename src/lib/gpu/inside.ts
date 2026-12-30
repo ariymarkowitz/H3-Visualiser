@@ -3,7 +3,7 @@ import { lorentz } from '../math/h3-math'
 import { cconj, cmul, cnorm, cnormsq, csqrt, csub, det, minv, mmul, mnormalize, type CMat } from '../math/math'
 import { apply, AXIS_COLOR, column, compose, domainLines, negated, plus, product, readFaces, times, turns, wordColor, type Face, type Line, type Matrix, type Point, type Rod } from './faces'
 import { findCusps, type Cusp } from './cusps'
-import { flat, Frames, fromLorentz, nearestArcs, seenFrom, toPair, type Piece } from './frames'
+import { flat, Frames, fromLorentz, isUnfinished, nearestArcs, seenFrom, toPair, type Piece } from './frames'
 import insideCode from './inside.wgsl?raw'
 import type { RGB } from './renderer'
 
@@ -85,14 +85,13 @@ function pieceData(piece: ColoredPiece): number[] {
   return [...toPair(plus(p, d, 1)), ...toPair(plus(p, d, -1)), ...color, radius, low, high, ...extent(piece)]
 }
 
-// What the frame of a face needs to know about a cusp the face leads into. Matches skipWalls in
-// inside.wgsl. The points are given so that a dot product is minus the product.
-function cuspData(frame: CMat, cusp?: Cusp): number[] {
-  if (!cusp) return []
-  const { turn, point, width, color, copies } = cusp
+// What the frame of a face needs to know about a cusp the face leads into, starting with the length.
+// Matches skipWalls in inside.wgsl. The points are given so that a dot product is minus the product.
+function cuspData(frame: CMat, { turn, point, width, color, copies, unfinished }: Cusp): number[] {
   const seen = (p: Point) => times(negated(seenFrom(frame, p)), -1)
   return [
-    ...flat(mmul(minv(frame), mmul(turn, frame))), ...seen(point), ...color, width,
+    6 + 2 * copies.length, unfinished.sides, unfinished.from, 0,
+    ...flat(mmul(minv(frame), mmul(turn, frame))), ...seen(point), ...color, width, ...negated(seenFrom(frame, unfinished.plane)),
     ...copies.flatMap(({ middle, past, reach }) => [...seen(middle), past, reach ** 2, -0.5 * product(middle, point), 0]),
   ]
 }
@@ -289,9 +288,9 @@ export class InsideView {
     // The edges that go furthest from the middle come first.
     const pieces = [...loops, ...this.#edges(lines, colors.foreground).sort((a, b) => extent(b)[1] - extent(a)[1])]
     this.#loopCount = loops.length
-    const frames = new Frames(this.#faces, this.#walls, lines, pieces, this.#reach ? ROUND_DISTANCE : undefined)
+    const cusps = findCusps(this.#faces, [...this.#faces.map(f => f.normal), ...this.#walls], pieces, v => isUnfinished(this.#openings, this.#unfinished, v))
+    const frames = new Frames(this.#faces, this.#walls, lines, pieces, face => cusps.get(face)!.map(c => c.point), this.#reach ? ROUND_DISTANCE : undefined)
     this.#frames = frames
-    const cusps = findCusps(this.#faces, [...this.#faces.map(f => f.normal), ...this.#walls], pieces)
     // The planes that meet each face.
     const neighbors: number[] = []
     // The camera's frame isn't on a face, and its place is set for each picture.
@@ -308,7 +307,7 @@ export class InsideView {
       const seen = others.map(({ frame: number, place }) => ({ number, at: column(lorentz(mmul(minv(frame), place)), 3), move: mmul(minv(place), frame) }))
       for (const { number, at, move } of seen.sort((a, b) => a.at[3] - b.at[3])) neighbors.push(...negated(at), ...flat(move), number, 0, 0, 0)
       const cusp = neighbors.length / 4
-      neighbors.push(...cuspData(frame, cusps.get(face)))
+      neighbors.push(...cusps.get(face)!.flatMap(c => cuspData(frame, c)))
       data.push(...flat(frame), ...negated(seenFrom(frame, normal)), ...wordColor(word), rotation, ...flat(turn), start, end, cusp, neighbors.length / 4, next, 0, 0, 0)
     }
     this.#arcLists = frames.nearby.length

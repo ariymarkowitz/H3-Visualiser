@@ -70,6 +70,17 @@ function pointsAlong({ p, d, low, high }: Rod): Point[] {
   return points.filter(q => q[3] < Math.cosh(FURTHEST))
 }
 
+// Points going from this one towards a point at infinity, not too far from the middle of the domain.
+function pointsTowards(start: Point, end: Point): Point[] {
+  const size = -product(start, end)
+  const points: Point[] = []
+  for (let s = SPACING; ; s += SPACING) {
+    const point = plus(times(start, Math.exp(-s)), end, Math.sinh(s) / size)
+    if (!(point[3] < Math.cosh(FURTHEST))) return points
+    points.push(point)
+  }
+}
+
 // Enough of these points that all of them are close to one, or to the start.
 function spread(start: Point, points: Point[]): Point[] {
   const chosen: Point[] = []
@@ -119,6 +130,19 @@ export interface Piece extends Rod {
   loop: boolean
 }
 
+// How far away a piece is, from the product of its middle with a point and that of its direction. It is
+// given as where that is along it, as tanh, and cosh of the distance there.
+function nearestOn({ low, high }: Rod, a: number, b: number): [number, number] {
+  const at = Math.max(low, Math.min(high, -b / a))
+  return [at, Math.max((a + b * at) / Math.sqrt(Math.max(1 - at * at, 1e-30)), 1)]
+}
+
+// An entry in a list of pieces: its number, with how far away it is above that. This matches
+// inside.wgsl.
+const DISTANCE_STEPS = 256
+const pieceEntry = (index: number, cosh: number, radius: number) =>
+  65536 * Math.min(Math.floor(DISTANCE_STEPS * Math.max(Math.acosh(cosh) - radius, 0)), 65535) + index
+
 // The middle of each cell, and how far it reaches from there, with the cosine and sine of that.
 const makeCells = (grid: number) => Array.from({ length: 6 * grid * grid }, (_, i) => {
   const [side, row, col] = [Math.floor(i / grid ** 2), Math.floor(i / grid) % grid, i % grid]
@@ -139,6 +163,21 @@ const makeCells = (grid: number) => Array.from({ length: 6 * grid * grid }, (_, 
 
 const cells = makeCells(GRID)
 const arcCells = makeCells(ARC_GRID)
+
+// Whether a direction is towards an unfinished opening, going by which arc is the nearest. This is
+// isUnfinished in inside.wgsl for a point in the domain.
+export function isUnfinished(openings: Float32Array, unfinished: number, v: number[]): boolean {
+  let [nearest, index] = [Infinity, 0]
+  for (let i = 0; i < openings.length / 12; i++) {
+    const [x, y, z, off, a, b, c, extent] = openings.subarray(12 * i, 12 * i + 8)
+    const height = Math.max(-1, Math.min(1, x * v[0] + y * v[1] + z * v[2]))
+    const side = [v[0] - height * x, v[1] - height * y, v[2] - height * z]
+    if (side[0] * a + side[1] * b + side[2] * c < extent * Math.hypot(...side)) continue
+    const distance = Math.acos(height) - Math.acos(off)
+    if (distance < nearest) [nearest, index] = [distance, i]
+  }
+  return index < unfinished
+}
 
 // For each cell of a finer grid, which of the arcs around the openings could be the nearest one to a
 // place on the sphere there, leaving out the unfinished ones, which come first. It has the start and end
@@ -200,18 +239,22 @@ export class Frames {
   // disks it ends in. So for each frame and each cell of its directions, this has where to find the
   // list of the planes whose disks reach the cell: the start and the end. After those for the cells
   // are the same for the list of pieces that could be seen there. Then come the lists, of places in
-  // the frame's row, and of pieces, in order.
+  // the frame's row, and of pieces. The loops come first there. If there is a limit to how far edges are
+  // seen from, the nearest edges to the frame are first, and otherwise they are in order.
   readonly nearby: Uint32Array<ArrayBuffer>
 
   #planes: Point[]
   // For each face, the numbers of its frames, where they are and their entries, if it leads anywhere.
   #into: ({ frame: number; at: Point; entries: number[] }[] | undefined)[]
   #pieces: Piece[]
+  #sorted: boolean
 
+  // `ends` are the points at infinity in cusps that each face goes into without any edges.
   // `reach` is how far edges are seen from, if there is a limit.
-  constructor(faces: Face[], walls: Point[], lines: Line[], pieces: Piece[], reach?: number) {
+  constructor(faces: Face[], walls: Point[], lines: Line[], pieces: Piece[], ends: (face: Face) => Point[], reach?: number) {
     this.#planes = [...faces.map(f => f.normal), ...walls]
     this.#pieces = pieces
+    this.#sorted = !!reach
     this.count = this.#planes.length
     const around = new Map(faces.map(f => [f, [] as Line[]]))
     for (const line of lines) for (const f of new Set(line.faces)) around.get(f)!.push(line)
@@ -220,7 +263,8 @@ export class Frames {
     for (const face of faces) {
       if (placed.has(face)) continue
       const middle = pointOn(face, faces, around.get(face)!)
-      const places = [middle, ...spread(middle, points.get(face)!)].map(boost)
+      const deep = ends(face).flatMap(end => pointsTowards(middle, end))
+      const places = [middle, ...deep, ...spread(middle, points.get(face)!)].map(boost)
       placed.set(face, places)
       if (face.pair && face.pair !== face) placed.set(face.pair, places.map(place => mmul(face.element, place)))
     }
@@ -257,11 +301,17 @@ export class Frames {
     const samples = pieces.map(p => (p.loop ? [] : pointsAlong(p)))
     const seen = new Map(faces.map(f => {
       const near = pieces.flatMap((p, i) => (p.loop || !reach || this.#isNear(f, points.get(f)!, samples[i], reach) ? [i] : []))
-      return [f, add(near)]
+      return [f, near]
     }))
     this.frames.forEach(({ face, place }, i) => {
       for (const list of this.#fill(i + 1, place)) ranges.push(...add(list))
-      for (let cell = 0; cell < CELLS; cell++) ranges.push(...seen.get(face)!)
+      const t = column(lorentz(place), 3)
+      const entries = seen.get(face)!.map(k => {
+        const { p, d, radius } = pieces[k]
+        return pieceEntry(k, nearestOn(pieces[k], -product(t, p), -product(t, d))[1], radius)
+      })
+      const range = add(this.#inOrder(entries))
+      for (let cell = 0; cell < CELLS; cell++) ranges.push(...range)
     })
     this.nearby = new Uint32Array(start + lists.length)
     this.nearby.set(ranges)
@@ -296,16 +346,24 @@ export class Frames {
     })
   }
 
+  // Puts a list of pieces in the order that the shader goes through them.
+  #inOrder(entries: number[]): number[] {
+    if (!this.#sorted) return entries
+    const isLoop = (entry: number) => this.#pieces[entry % 65536].loop
+    return [...entries.filter(isLoop), ...entries.filter(e => !isLoop(e)).sort((a, b) => a - b)]
+  }
+
   // Which pieces can be seen from a place, for each cell of the directions.
   #look(pose: CMat): number[][] {
     const place = lorentz(pose)
     const [x, y, z, t] = [0, 1, 2, 3].map(i => column(place, i))
     const lists: number[][] = cells.map(() => [])
-    this.#pieces.forEach(({ p, d, low, high, radius }, k) => {
+    this.#pieces.forEach((piece, k) => {
+      const { p, d, low, high, radius } = piece
       // How far it is, at this distance along it: cosh is a cosh s + b sinh s.
       const [a, b] = [-product(t, p), -product(t, d)]
-      const nearest = Math.max(low, Math.min(high, -b / a))
-      const cosh = Math.max((a + b * nearest) / Math.sqrt(Math.max(1 - nearest * nearest, 1e-30)), 1)
+      const cosh = nearestOn(piece, a, b)[1]
+      const entry = pieceEntry(k, cosh, radius)
       const sine = Math.sinh(radius) / Math.sqrt(cosh * cosh - 1)
       // The angle that its thickness adds.
       const extra = sine < 1 ? Math.asin(sine) : Math.PI
@@ -323,10 +381,10 @@ export class Frames {
         const [atU, atV, along] = [dot(m, u), dot(m, v), dot(u, v)]
         const between = size > 1e-9 && atU > along * atV && atV > along * atU
         const away = between ? Math.asin(Math.min(Math.abs(height), 1)) : Math.acos(Math.min(Math.max(atU, atV), 1))
-        if (away <= angle + extra) lists[cell].push(k)
+        if (away <= angle + extra) lists[cell].push(entry)
       })
     })
-    return lists
+    return lists.map(list => this.#inOrder(list))
   }
 
   // Fills in the rows of a frame, and returns its lists.

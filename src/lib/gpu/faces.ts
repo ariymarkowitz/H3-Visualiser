@@ -157,6 +157,10 @@ export function readFaces(domain: DomainResult): Face[] {
   return faces
 }
 
+// Whether two planes with this product touch at infinity, up to rounding error. That can make them look
+// like they meet, very far away.
+export const touches = (cosine: number) => Math.abs(cosine + 1) < 1e-6
+
 // The edges of the domain, and the axes of rotations through its faces. The ends are given as tanh
 // of the distance. Leaves out any shorter than this in the Klein model.
 export function domainLines(faces: Face[], shortest = 1e-3): Line[] {
@@ -171,7 +175,7 @@ export function domainLines(faces: Face[], shortest = 1e-3): Line[] {
     const [b0, b1, b2, b3] = b
     const cosine = a0 * b0 + a1 * b1 + a2 * b2 - a3 * b3
     const sine = 1 - cosine * cosine
-    if (sine < 1e-9) return
+    if (sine < 1e-9 || touches(cosine)) return
     // The nearest point of the line to the middle of the domain, by removing the normals.
     const s = (b3 - cosine * a3) / sine
     const r = a3 - cosine * s

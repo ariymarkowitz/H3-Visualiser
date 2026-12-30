@@ -57,7 +57,7 @@ struct Frame {
   // That rotation.
   turn: mat2x4f,
   // Where the planes that meet it start and end in the list of neighbors. The other frames of the face
-  // come after them, and then a cusp if it leads into one, with the ends of those here too.
+  // come after them, and then the cusps it leads into, with the ends of those here too.
   neighbors: vec4f,
   // The frame to carry on in from the other side.
   next: f32,
@@ -93,7 +93,7 @@ struct Piece {
 @group(0) @binding(6) var<storage, read> openings: array<Opening>;
 // For each frame, the planes that meet its face near there. Then for each of the face's other frames,
 // nearest first, where it is, with t negated, the matrix taking this frame to it, and its number. Then
-// the cusp: see skipWalls.
+// the cusps: see skipWalls.
 @group(0) @binding(7) var<storage, read> neighbors: array<vec4f>;
 // For each frame, all of the planes, by how close they get to it. So those too far away for a ray
 // can be skipped.
@@ -118,8 +118,13 @@ const ROUND_CROSSINGS = 4;
 // Or in an unfinished domain, which has many small faces, those further than this distance. This
 // matches inside.ts.
 const ROUND_DISTANCE = 0.8;
+const DISTANCE_STEPS = 256.0;
 const SKY_EDGE = 0.008;
 const SKY_BAND = 0.045;
+// Outlines blend together where they are only a few times further apart than this, as an angle. It is
+// about a pixel while moving, and doesn't change for the sharper picture after that, so that they look
+// the same.
+const OUTLINE_GAP = 0.0027;
 const VERTEX_RADIUS = 0.075;
 // How far you can see. It is less in an unfinished domain, as there are so many faces in the way.
 const VISIBILITY = 4.2;
@@ -283,37 +288,59 @@ fn seenAt(frame: i32, m: mat2x4f, ahead: vec4f, behind: vec4f) -> Ray {
 
 // Close to some cusps, the only walls are two that touch at infinity, so rays cross the same ones many
 // times. Going through each once is a parabolic element I + N, and doing that k times is I + k N. This
-// finds how many times a ray going through a face can do that before it could meet anything else. The
-// cusp has N, the point at infinity as a null vector V, the average color of the walls with the distance
-// to the same wall again, and then each copy of the domain on the way.
+// finds how many times a ray going through a face can do that before it could meet anything else.
+//
+// The entries for a cusp are how many entries it has, with which sides of the strip between the walls
+// are unfinished, then N, the point at infinity as a null vector V, the average color of the walls with
+// the distance to the same wall again, a plane that divides the sides, and then each copy of the domain
+// on the way.
+//
+// It also stops where the ray could be drawn as the sky, as E is outside a wall by less than the first
+// of `narrow`, or later the second.
 //
 // Dividing by the product with V makes distances the same as on a plane, and gives 1 / height. Here x is
 // the distance past the face and r is e^s, where s is the distance along the ray.
-fn skipWalls(cusp: u32, end: u32, plane: vec4f, E: vec4f, F: vec4f) -> f32 {
-  let V = neighbors[cusp + 2u];
+fn skipWalls(cusp: u32, plane: vec4f, E: vec4f, F: vec4f, narrow: vec2f) -> f32 {
+  let end = cusp + u32(neighbors[cusp].x);
+  let V = neighbors[cusp + 3u];
   let p = dot(V, E);
   let q = dot(V, F);
-  // It has to start close enough to the cusp.
-  if (p + q >= 2.0) { return 0.0; }
   let speed = dot(plane, E);
-  let width = neighbors[cusp + 3u].w;
+  let width = neighbors[cusp + 4u].w;
   // Where it is no longer close enough.
   var high = min((1.0 + sqrt(max(1.0 - p * q, 0.0))) / max(p, 1e-9), 1e4);
+  // E is outside the wall there by speed (p + q) / (p r² + q).
+  let misses = (speed * (p + q) / narrow - q) / max(p, 1e-12);
+  let first = select(misses.y, misses.x, misses.x > 1.0);
+  if (first > 1.0) { high = min(high, sqrt(first)); }
   if (speed * (high * high - 1.0) < width * (p * high * high + q)) { return 0.0; }
-  if (inside.reach > 0.0) {
+  let sides = neighbors[cusp].y;
+  var low = 1.0;
+  var last = high;
+  if (sides == 1.0) {
+    // The domain is only unfinished on one side, where a r² + b is more than 0.
+    let W = neighbors[cusp + 5u];
+    let a = dot(W, E) - neighbors[cusp].z * p;
+    let b = dot(W, F) - neighbors[cusp].z * q;
+    let starts = a + b > 0.0;
+    let ends = a * high * high + b > 0.0;
+    let between = clamp(sqrt(max(-b / a, 0.0)), 1.0, high);
+    if (starts && !ends) { last = between; }
+    if (!starts) { low = select(high, between, ends); }
+  }
+  if (sides > 0.0 && low < last) {
     // Where it could first be too far from the middle of a copy. It first gets closer to the cusp and then
     // further away, so it is found separately for each of those.
-    let last = high;
-    let top = clamp(sqrt(q / max(p, 1e-12)), 1.0, high);
-    var low = 1.0;
+    let top = clamp(sqrt(q / max(p, 1e-12)), low, last);
+    var out_by = last;
     for (var i = 0; i < 10; i++) {
-      var r = sqrt(low * high);
+      var r = sqrt(low * out_by);
       if (i == 0) { r = top; }
       if (i == 1 && low == top) { r = last; }
       let height = 0.5 * (p * r + q / r);
       let x = 0.5 * speed * (r - 1.0 / r) / height;
       var out = false;
-      for (var j = cusp + 4u; j < end; j += 2u) {
+      for (var j = cusp + 6u; j < end; j += 2u) {
         // cosh of how far it is from the middle, if it was as far as it could be from it along x.
         let copy = neighbors[j + 1u];
         let away = x - copy.x;
@@ -322,10 +349,10 @@ fn skipWalls(cusp: u32, end: u32, plane: vec4f, E: vec4f, F: vec4f) -> f32 {
         // rounding errors spoil the sum above.
         out = out || far > inside.reach || height * inside.reach < copy.z;
       }
-      if (out) { high = r; } else { low = r; }
-      if (low >= high) { break; }
+      if (out) { out_by = r; } else { low = r; }
+      if (low >= out_by) { break; }
     }
-    high = low;
+    if (low < last || out_by < last) { high = min(low, out_by); }
   }
   // The last time isn't skipped, as the edges of the walls can start to show there.
   return max(floor(speed * (high * high - 1.0) / (p * high * high + q) / width) - 1.0, 0.0);
@@ -357,7 +384,9 @@ fn look(offset: vec2f) -> vec3f {
     // How far from the frame it gets by there, which is furthest at one of its ends.
     var limit = 1e9;
     let list = frame * HEADER + 2 * cellOf(E.xyz, GRID);
-    for (var k = nearby[list]; k < nearby[list + 1]; k++) {
+    // It is faster to read these once.
+    let exitsEnd = nearby[list + 1];
+    for (var k = nearby[list]; k < exitsEnd; k++) {
       let i = i32(nearby[k]);
       let plane = exits[row + i];
       if (-plane.w > limit) { break; }
@@ -399,17 +428,41 @@ fn look(offset: vec2f) -> vec3f {
 
     // The width of the ray on the sphere at infinity, and what to scale the outlines there by, as they
     // would look very thick from far out.
-    let spot = inside.pixel / f32(inside.samples) * exp(travelled) / sky.w;
+    let sample = inside.pixel / f32(inside.samples);
+    let spot = sample * exp(travelled) / sky.w;
+    let gap = max(sample, OUTLINE_GAP) * exp(travelled) / sky.w;
     let thin = min(1.0, 2.5 * exp(travelled) / sky.w);
-    // How much of the outline around the sky is on the face. Without this half of it, there would be
-    // specks of fog there, as rays that only just reach the face go very far. An unfinished domain has
-    // so many faces that it is only worth it for the first.
+    // How much of the outline around the sky is on the face. An unfinished domain has so many faces that
+    // it is only worth it for the first.
     var rim = 0.0;
-    if (hit >= 0 && end - begin > 1.5 && (n == 0 || inside.reach == 0.0)) {
-      rim = smoothstep(1.5, 2.5, end - begin) * covered(dot(exits[row + hit], E) / sky.w, SKY_EDGE * thin, spot);
-      // It is only around the sky if no other face, or unfinished part, is there.
-      for (var k = nearby[list]; rim > 0.0 && k < nearby[list + 1]; k++) {
-        if (i32(nearby[k]) != hit && dot(exits[row + i32(nearby[k])], E) > 0.0) { rim = 0.0; }
+    var missed = false;
+    if (hit >= 0) {
+      let out = dot(exits[row + hit], E) / sky.w;
+      // If it misses the sky by less than half its width, it is drawn as the sky. Otherwise it would go
+      // very far to get past the face, and be a speck of fog. This isn't for where the ray is so wide that
+      // whole faces are that close to the sky.
+      // Where the outlines blend together it goes by the same width as they do, so that sharper pictures
+      // don't have more fog.
+      let misses = gap < 0.05 && out < 0.5 * gap;
+      if (end - begin > 1.5 && (n == 0 || inside.reach == 0.0)) {
+        rim = smoothstep(1.5, 2.5, end - begin) * covered(out, SKY_EDGE * thin, spot);
+      }
+      if (misses || rim > 0.0) {
+        // It is only beside the sky if it is further inside every other face than it is outside this one.
+        var second = -1e9;
+        for (var k = nearby[list]; k < nearby[list + 1]; k++) {
+          if (i32(nearby[k]) != hit) { second = max(second, dot(exits[row + i32(nearby[k])], E)); }
+        }
+        second /= sky.w;
+        // This half of the outline fades out where the sky is too narrow to see between the outlines.
+        rim *= smoothstep(0.5, 3.0, -second / max(gap, 2.0 * SKY_EDGE * thin));
+        let detail = smoothstep(0.5, 3.0, -(second + out) / gap);
+        if (misses && second + out < 0.0 && out < 0.5 * mix(gap, spot, detail)) {
+          hit = -1;
+          end = 1e3;
+          rim = 0.0;
+          missed = true;
+        }
       }
     }
 
@@ -418,15 +471,17 @@ fn look(offset: vec2f) -> vec3f {
     var far = false;
     var unfinished = false;
     if (inside.unfinishedCount > 0u) {
-      // If it starts off further than that, it should have stopped at the last face, but rounding errors
-      // can make it look closer on the other side.
+      // Deep in a cusp, it can start off further than that on the finished side. Then it depends on which
+      // side it goes to, as where it starts can be too close to both.
       let limit = acosh(max(inside.reach / nearest, 1.0));
-      let at = select(limit, begin, nearest >= inside.reach || abs(begin) > limit);
+      let beyond = nearest >= inside.reach || begin > limit;
+      let at = select(limit, begin, beyond);
       let passes = at < end;
       var v = sky.xyz;
-      var coth = select(1.0, 1.02, hit >= 0);
-      if (passes) {
-        v = E0.xyz * exp(at) + F0.xyz * exp(-at);
+      var coth = select(1.0, 1.02, hit >= 0 || missed);
+      if (passes && (hit >= 0 || !beyond)) {
+        let to = select(at, end, beyond);
+        v = E0.xyz * exp(to) + F0.xyz * exp(-to);
         // It is known to be in the domain, which is too narrow in a cusp to check it again like this.
         coth = 1e3;
       }
@@ -450,19 +505,30 @@ fn look(offset: vec2f) -> vec3f {
     // The same for how far the edges are round.
     var roundEnd = select(-1.0, 1.0, n < ROUND_CROSSINGS);
     if (inside.reach > 0.0) { roundEnd = tanh(begin + ROUND_DISTANCE - travelled); }
-    for (var k = nearby[list + 2 * CELLS]; k < nearby[list + 2 * CELLS + 1]; k++) {
-      let i = nearby[k];
+    // How far from the frame it could meet one of those, and a loop.
+    let furthestEdge = DISTANCE_STEPS * (acosh(max(0.5 * (E.w + F.w), 1.0)) + max(ROUND_DISTANCE - travelled, 0.0)) + 1.0;
+    let furthestLoop = select(1e9, DISTANCE_STEPS * asinh(limit) + 1.0, hit >= 0);
+    let piecesEnd = nearby[list + 2 * CELLS + 1];
+    for (var k = nearby[list + 2 * CELLS]; k < piecesEnd; k++) {
+      // The number of the piece, and above that, how far from the frame it is.
+      let entry = nearby[k];
+      let i = entry & 0xffffu;
+      let away = f32(entry >> 16u);
       let isEdge = i >= inside.loopCount;
       if (isEdge && roundEnd <= start) { break; }
+      if (isEdge && inside.reach > 0.0 && away > furthestEdge) { break; }
+      if (!isEdge && away > furthestLoop) { continue; }
       let reach = pieces[i].ends;
-      if (isEdge && reach.w < closest) { break; }
+      if (isEdge && inside.reach == 0.0 && reach.w < closest) { break; }
       if (reach.z > reached || reach.w < closest) { continue; }
-      let piece = pieces[i];
-      let radius = piece.color.w;
+      let color = pieces[i].color;
+      let radius = color.w;
       let tube = cosh(radius) * cosh(radius);
+      let to = pieces[i].ahead;
+      let back = pieces[i].behind;
       // Minus the products of P0 with each end of the line, and then of D0.
-      let e = vec2f(apart(e0, piece.ahead), apart(e0, piece.behind));
-      let f = vec2f(apart(f0, piece.ahead), apart(f0, piece.behind));
+      let e = vec2f(apart(e0, to), apart(e0, back));
+      let f = vec2f(apart(f0, to), apart(f0, back));
       let a = 0.5 * (e + f);
       let b = 0.5 * (e - f);
       let A = b.x * b.y + tube;
@@ -474,9 +540,9 @@ fn look(offset: vec2f) -> vec3f {
       if (at <= start || at >= u || (isEdge && at >= roundEnd)) { continue; }
       let c = a + at * b;
       let along = (c.y - c.x) / (c.y + c.x);
-      if (along < piece.ends.x || along > piece.ends.y) { continue; }
+      if (along < reach.x || along > reach.y) { continue; }
       u = at;
-      solid = piece.color.rgb;
+      solid = color.rgb;
       // From the nearest point on the middle of the tube.
       let v = b + at * a;
       facing = -0.5 * (c.x * v.y + c.y * v.x) / sqrt(c.x * c.y * (1.0 - at * at)) / sinh(radius);
@@ -514,25 +580,40 @@ fn look(offset: vec2f) -> vec3f {
       var edge = -1e9;
       var second = -1e9;
       var closestFace = 0;
+      var secondFace = 0;
       for (var i = 0; i < count; i++) {
         let out = dot(exits[row + i], E);
         if (out > edge) {
           second = edge;
+          secondFace = closestFace;
           edge = out;
           closestFace = i;
-        } else {
-          second = max(second, out);
+        } else if (out > second) {
+          second = out;
+          secondFace = i;
         }
       }
       edge /= sky.w;
       second /= sky.w;
-      // The outlines are left out where they would be too close together to see, as in a cusp.
-      let detail = smoothstep(0.5, 3.0, -(edge + second) / spot);
+      // Where the outlines are too close together to see, as in a cusp, this is how much of the sky
+      // between the faces they cover, so they blend into an even color.
+      let across = max(-(edge + second), 1e-9);
+      let detail = smoothstep(0.5, 3.0, across / gap);
+      let band = mix(min(2.0 * SKY_BAND * thin / across, 1.0), covered(edge, SKY_BAND * thin, spot), detail);
+      let line = mix(min(2.0 * SKY_EDGE * thin / across, 1.0), covered(edge, SKY_EDGE * thin, spot), detail);
       var paint = skyColor(v);
       let face = i32(steps[row + closestFace].face);
-      if (face >= 0) { paint = mix(paint, frames[face].color.rgb, 0.8 * detail * covered(edge, SKY_BAND * thin, spot)); }
-      paint = mix(paint, mix(inside.foreground, vec3f(0.5), 0.3), detail * covered(edge, SKY_EDGE * thin, spot));
-      return color + through * mix(inside.background, paint, clearness(travelled, through, faint));
+      let other = i32(steps[row + secondFace].face);
+      if (face >= 0) {
+        var color = frames[face].color.rgb;
+        if (other >= 0) { color = mix(color, frames[other].color.rgb, 0.5 - 0.5 * detail); }
+        paint = mix(paint, color, 0.8 * band);
+      }
+      paint = mix(paint, mix(inside.foreground, vec3f(0.5), 0.3), line);
+      // A ray that only just gets past a face goes very far first, and would be a speck of fog. So this
+      // isn't much further than the middle of this copy of the domain is.
+      let away = min(travelled, max(travelled - log(sky.w), 0.0) + 3.0);
+      return color + through * mix(inside.background, paint, clearness(away, through, faint));
     }
 
     if (rim > 0.0) {
@@ -571,10 +652,13 @@ fn look(offset: vec2f) -> vec3f {
     var ray = seenAt(next, steps[row + hit].toFace, ahead, behind);
     let between = vec4u(frames[next].neighbors);
     var skipped = 0.0;
-    if (between.w > between.z) {
-      let times = skipWalls(between.z, between.w, frames[next].plane, ray.E, ray.F);
+    // It has to be close enough to a cusp.
+    var cusp = between.z;
+    while (cusp < between.w && dot(neighbors[cusp + 3u], ray.E + ray.F) >= 2.0) { cusp += u32(neighbors[cusp].x); }
+    if (cusp < between.w) {
+      let times = skipWalls(cusp, frames[next].plane, ray.E, ray.F, 0.5 * exp(travelled) * vec2f(max(sample, OUTLINE_GAP), sample));
       if (times > 0.0) {
-        let m = mat2x4f(neighbors[between.z], neighbors[between.z + 1u]) * times + mat2x4f(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
+        let m = mat2x4f(neighbors[cusp + 1u], neighbors[cusp + 2u]) * times + mat2x4f(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
         let size = act(m, ray.ahead);
         let before = ray.scale.x;
         ray = seenAt(next, m, ray.ahead, ray.behind);
@@ -604,7 +688,7 @@ fn look(offset: vec2f) -> vec3f {
     F = ray.F;
     if (skipped > 0.0) {
       let tint = 1.0 - exp(-TINT * skipped);
-      color += through * tint * mix(inside.background, neighbors[between.z + 3u].rgb, clearness(travelled + 0.5 * skipped, through, faint));
+      color += through * tint * mix(inside.background, neighbors[cusp + 4u].rgb, clearness(travelled + 0.5 * skipped, through, faint));
       through *= 1.0 - tint;
       travelled += skipped;
       clear = clearness(travelled, through, faint);
@@ -645,7 +729,11 @@ fn look(offset: vec2f) -> vec3f {
     let root = sqrt(split * split + 4.0 * d);
     let closestToEdge = asinh(sqrt(max(select(0.5 * (root - split), 2.0 * d / (root + split), split > 0.0), 0.0)));
     let round = sqrt(max(1.0 - pow(closestToEdge / EDGE_RADIUS, 2.0), 0.0));
-    let core = covered(closestToEdge, EDGE_RADIUS, thickness);
+    // That can be behind where this piece of the ray starts, or far past the face, if the ray is almost
+    // along the face.
+    let lowest = sinh(closestToEdge);
+    let nearestAt = atanh(clamp(sinh(edge) * across / max(direct * direct + across * across + lowest * lowest, 1e-12), -0.99999, 0.99999));
+    let core = select(0.0, covered(closestToEdge, EDGE_RADIUS, thickness), nearestAt > -passed && nearestAt < 1.0);
     let band = covered(edge, BAND, width);
     var paint = mix(paired.rgb, mix(inside.foreground, vec3f(0.5), 0.55 - 0.3 * round), core);
     var alpha = max(core, 0.6 * band);

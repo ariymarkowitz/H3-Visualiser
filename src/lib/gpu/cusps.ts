@@ -1,6 +1,6 @@
 import { lorentz } from '../math/h3-math'
 import { mmul, type CMat } from '../math/math'
-import { apply, plus, product, times, wordColor, type Face, type Point, type Rod } from './faces'
+import { apply, plus, product, times, touches, wordColor, type Face, type Point, type Rod } from './faces'
 import { inverse } from './frames'
 
 // Near some cusps, the domain only has two walls, which touch at infinity. A ray going into one of those
@@ -21,10 +21,17 @@ export interface Cusp {
   // The copies of the domain it goes through: the middle of each, how far past the face that is, and the
   // furthest it is from there to either wall.
   copies: { middle: Point; past: number; reach: number }[]
+  // The domain can be unfinished on both sides of the strip between the walls, or one, or neither. If it is
+  // one, dividing the product of this plane with a point by the one with `point` gives how far along the
+  // walls it is, and the unfinished side is further than `from`.
+  unfinished: { sides: number; plane: Point; from: number }
 }
 
 // How many walls there can be before they repeat.
 const MOST_WALLS = 6
+
+// How far from the cusp to look, on the sphere, to see if each side is unfinished.
+const BESIDE = 0.01
 
 // How much closer to the cusp to start than anything else gets.
 const MARGIN = 1.1
@@ -40,46 +47,52 @@ function fixedPoint(n: CMat): Point {
   return times(p, 1 / p[3])
 }
 
-// The cusps like that, for each face that leads into one. `planes` are all of the walls, and `rods` are
-// everything else in the domain.
-export function findCusps(faces: Face[], planes: Point[], rods: Rod[]): Map<Face, Cusp> {
-  // The face that each face touches at infinity.
-  const touching = new Map<Face, Face>()
-  const crowded = new Set<Face>()
-  faces.forEach((f, i) => faces.slice(i + 1).forEach(g => {
-    if (!f.pair || !g.pair || Math.abs(product(f.normal, g.normal) + 1) > 1e-6) return
-    const sum = plus(f.normal, g.normal, 1)
-    const point = times(sum, 1 / sum[3])
-    if (!(sum[3] > 1e-6) || planes.some(p => p !== f.normal && p !== g.normal && product(p, point) > -1e-6)) return
-    for (const [a, b] of [[f, g], [g, f]]) {
-      if (touching.has(a)) crowded.add(a)
-      touching.set(a, b)
-    }
-  }))
-  return new Map(faces.flatMap(face => {
-    const cusp = touching.has(face) && follow(face, touching, crowded, planes, rods)
-    return cusp ? [[face, cusp] as const] : []
-  }))
+// Two faces that touch at infinity.
+interface Touch {
+  other: Face
+  point: Point
 }
 
-function follow(face: Face, touching: Map<Face, Face>, crowded: Set<Face>, planes: Point[], rods: Rod[]): Cusp | undefined {
-  // Go through the walls until it comes to the same one.
+const samePoint = (a: Point, b: Point) => a.every((x, i) => Math.abs(x - b[i]) < 1e-3)
+const scaled = (p: Point) => times(p, 1 / p[3])
+
+// The cusps like that, for each face that leads into any. `planes` are all of the walls, and `rods` are
+// everything else in the domain. `isUnfinished` is for a direction from the middle.
+export function findCusps(faces: Face[], planes: Point[], rods: Rod[], isUnfinished = (_: number[]) => false): Map<Face, Cusp[]> {
+  const touching = new Map(faces.map(f => [f, [] as Touch[]]))
+  faces.forEach((f, i) => faces.slice(i + 1).forEach(g => {
+    if (!f.pair || !g.pair || !touches(product(f.normal, g.normal))) return
+    const sum = plus(f.normal, g.normal, 1)
+    if (!(sum[3] > 1e-6)) return
+    const point = scaled(sum)
+    if (planes.some(p => p !== f.normal && p !== g.normal && product(p, point) > -1e-6)) return
+    touching.get(f)!.push({ other: g, point })
+    touching.get(g)!.push({ other: f, point })
+  }))
+  return new Map(faces.map(face => [face, touching.get(face)!.flatMap(touch => follow(face, touch, touching, planes, rods, isUnfinished) ?? [])]))
+}
+
+function follow(face: Face, touch: Touch, touching: Map<Face, Touch[]>, planes: Point[], rods: Rod[], isUnfinished: (v: number[]) => boolean): Cusp | undefined {
+  // Go through the walls until it comes to the same one, at the same point.
   const walls: Face[] = []
   const moves: CMat[] = []
   let total: CMat = [{ re: 1, im: 0 }, { re: 0, im: 0 }, { re: 0, im: 0 }, { re: 1, im: 0 }]
-  for (let f = face; walls.length === 0 || f !== face; f = touching.get(f.pair!)!) {
-    // A face that touches others in two cusps would need to know which one the ray is in.
-    if (walls.length === MOST_WALLS || crowded.has(f) || crowded.has(f.pair!) || !touching.has(f.pair!)) return
+  let [f, at] = [face, touch.point]
+  do {
+    if (walls.length === MOST_WALLS) return
     walls.push(f)
     total = mmul(f.element, total)
     moves.push(total)
-  }
+    const image = scaled(apply(lorentz(f.element), at))
+    const next = touching.get(f.pair!)!.find(t => samePoint(t.point, image))
+    if (!next) return
+    ;[f, at] = [next.other, next.point]
+  } while (f !== face || !samePoint(at, touch.point))
   const sign = total[0].re + total[3].re < 0 ? -1 : 1
   const turn = total.map(({ re, im }, i) => ({ re: sign * re - (i % 3 === 0 ? 1 : 0), im: sign * im })) as CMat
   if (Math.hypot(turn[0].re + turn[3].re, turn[0].im + turn[3].im) > 1e-5) return
   const point = fixedPoint(turn)
-  const size = plus(face.normal, touching.get(face)!.normal, 1)
-  if (point.some((x, i) => Math.abs(x - size[i] / size[3]) > 1e-3)) return
+  if (!samePoint(point, touch.point)) return
 
   // How far a plane that meets the others at the cusp is past the face.
   const past = (n: Point) => {
@@ -88,6 +101,16 @@ function follow(face: Face, touching: Map<Face, Face>, crowded: Set<Face>, plane
   }
   const height = (p: Point) => -product(p, point)
   const copies: Cusp['copies'] = []
+  // A plane at right angles to the walls, through the cusp.
+  const [p, n] = [point, face.normal]
+  const across = [p[1] * n[2] - p[2] * n[1], p[2] * n[0] - p[0] * n[2], p[0] * n[1] - p[1] * n[0], 0]
+  const plane = times(across, 1 / Math.hypot(...across))
+  const sides = [1, -1].map(side => moves.some(move => {
+    const [v, w] = [scaled(apply(lorentz(move), point)), apply(lorentz(move), plane)]
+    const beside = v.slice(0, 3).map((x, i) => x + side * BESIDE * (w[i] - w[3] * x))
+    return isUnfinished(times(beside, 1 / Math.hypot(...beside)))
+  }))
+  const unfinished = times(plane, sides[0] ? 1 : -1)
   let [from, closest] = [0, Infinity]
   moves.forEach((move, i) => {
     const back = inverse(lorentz(move))
@@ -126,6 +149,12 @@ function follow(face: Face, touching: Map<Face, Face>, crowded: Set<Face>, plane
     point: times(point, 1 / closest),
     width: from * closest,
     color: [0, 1, 2].map(i => colors.reduce((sum, c) => sum + c[i], 0) / colors.length),
+    unfinished: {
+      sides: sides.filter(s => s).length,
+      plane: unfinished,
+      // The sides are divided by the middle of each copy.
+      from: (Math.min(...copies.map(({ middle }) => product(middle, unfinished) / height(middle))) - 0.05 * from) * closest,
+    },
     copies: copies.map(({ middle, past, reach }) => ({ middle, past: past * closest, reach: reach * closest })),
   }
 }
