@@ -1058,6 +1058,69 @@ fn outlines_pair_up() {
     }
 }
 
+/// Which openings of a polyhedron are unfinished, checked against many more elements.
+#[test]
+fn openings_are_finished() {
+    // Whether u is in an opening, and whether that is unfinished, as the shader does it.
+    let look = |d: &Domain, u: V3| -> Option<bool> {
+        let mut best = (f64::INFINITY, None);
+        for o in &d.openings {
+            let [x, y, z, off] = o.plane.map(f64::from);
+            let away = dot([x, y, z], u).clamp(-1.0, 1.0).acos() - off.acos();
+            if away <= 0.0 {
+                return None;
+            }
+            let [a, b, c, half] = o.arc.map(f64::from);
+            let side = sub(u, scale([x, y, z], dot([x, y, z], u)));
+            if away < best.0 && dot(side, [a, b, c]) >= half * dot(side, side).sqrt() {
+                best = (away, Some(o.unfinished[0] > 0.0));
+            }
+        }
+        best.1
+    };
+    let groups = [
+        ("schottky", schottky().to_vec(), true), ("sanov", sanov().to_vec(), true), ("torus", torus().to_vec(), true),
+        ("gasket", gasket().to_vec(), true), ("figure eight", figure_eight().to_vec(), true), ("parabolic", parabolic().to_vec(), true),
+        ("modular", modular().to_vec(), true), ("torsion", torsion_and_cusp().to_vec(), true), ("rotation", rotations(1.0 / 5.0).to_vec(), true),
+        ("quasifuchsian", grandma(c(1.9, 0.1), c(2.0, 0.1)).to_vec(), true),
+        ("fibre", fibre().to_vec(), false), ("golden", golden().to_vec(), false),
+    ];
+    for (name, g, complete) in groups {
+        let d = Domain::build(&g);
+        assert!(d.complete == complete, "{name}");
+        let start = Instant::now();
+        let base = M([0, 1, 2, 3].map(|i| c(d.base[2 * i] as f64, d.base[2 * i + 1] as f64)));
+        // The orbit of the base point, by words in the generators.
+        let letters: Vec<M> = g.iter().flat_map(|m| [*m, m.inv()]).collect();
+        let mut words = vec![(M::ID, 9usize)];
+        let mut from = 0;
+        for _ in 0..9 {
+            let to = words.len();
+            for i in from..to {
+                for (k, l) in letters.iter().enumerate().filter(|(k, _)| k ^ 1 != words[i].1).collect::<Vec<_>>() {
+                    words.push((words[i].0.mul(l), k));
+                }
+            }
+            from = to;
+        }
+        let orbit: Vec<(f64, V3)> = words.iter().map(|w| base.inv().mul(&w.0).mul(&base).orbit_point()).filter(|p| p.0 > 1.0 + 1e-6).collect();
+        let (mut finished, mut unfinished) = (0, 0);
+        for u in sphere(20_000) {
+            let Some(state) = look(&d, u) else { continue };
+            if state {
+                unfinished += 1;
+                continue;
+            }
+            finished += 1;
+            // It isn't in the domain if another point of the orbit is closer.
+            assert!(orbit.iter().all(|(t, v)| t - dot(*v, u) > 1.0 - 1e-4), "{name}: {u:?}");
+        }
+        assert!(complete == d.cuts.is_empty(), "{name}");
+        println!("{name}: {} cuts, {finished} points in finished openings, {unfinished} in unfinished ones, {} arcs, {:?}", d.cuts.len(), d.openings.len(), start.elapsed());
+        assert!((unfinished > 0) != complete, "{name}");
+    }
+}
+
 #[test]
 fn tree_counts() {
     let mut t = Tree::default();

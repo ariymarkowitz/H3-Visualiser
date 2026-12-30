@@ -63,6 +63,12 @@ export interface DomainResult {
   // If the domain isn't complete, this is for a polyhedron containing it. Empty if
   // the group isn't discrete, or no good base point was found.
   outline: ArrayBuffer
+  // Where that polyhedron meets the sphere, and which of those places are unfinished.
+  openings: ArrayBuffer
+  // How many of those are unfinished. They come first.
+  unfinished: number
+  // Planes that would cut it next.
+  cuts: ArrayBuffer
   base: number[]
   faceCount: number
   // Whether a Dirichlet domain was found, so the group is discrete.

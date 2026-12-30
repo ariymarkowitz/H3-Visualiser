@@ -11,6 +11,7 @@ pub mod discrete;
 pub mod domain;
 pub mod guess;
 pub mod math;
+pub mod openings;
 pub mod tree;
 pub mod walk;
 pub mod word;
@@ -86,6 +87,10 @@ getters! {
     letter_count: usize = |s| s.domain.letters.len();
     outline_ptr: *const domain::Rim = |s| s.domain.outline.as_ptr();
     outline_count: usize = |s| s.domain.outline.len();
+    openings_ptr: *const openings::Opening = |s| s.domain.openings.as_ptr();
+    opening_count: usize = |s| s.domain.openings.len();
+    cuts_ptr: *const [f32; 4] = |s| s.domain.cuts.as_ptr();
+    cut_count: usize = |s| s.domain.cuts.len();
     base_ptr: *const f32 = |s| s.domain.base.as_ptr();
     domain_complete: bool = |s| s.domain.complete;
     // 0 if there is none.

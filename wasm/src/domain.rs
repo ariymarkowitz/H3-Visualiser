@@ -17,6 +17,7 @@ use crate::classify::{classify, Class};
 use crate::discrete::{breaks_jorgensen, find_dense_translations, find_proof, find_proof_in_words, product, seems_to_break_jorgensen, Proof};
 use crate::guess::{guess, Guess};
 use crate::math::*;
+use crate::openings::{openings, Opening};
 use crate::tree::symmetric_generators;
 use crate::walk::{limits, Letter, Limits};
 use crate::word::{cancellations, Packed, Word};
@@ -326,6 +327,22 @@ impl Polyhedron {
         out
     }
 
+    /// Planes that would cut the polyhedron next, given as (n, off). D is on the inside of
+    /// all of them.
+    fn next_cuts(&self, active: &[Element]) -> Vec<[f32; 4]> {
+        let mut out: Vec<[f32; 4]> = vec![];
+        for (i, j) in self.mismatches(active) {
+            let (n, off, cosh) = bisector(&active[i].m.mul(&active[j].m));
+            if cosh >= MIN_COSH && self.is_cut_by(n, off) {
+                let plane = [n[0] as f32, n[1] as f32, n[2] as f32, off as f32];
+                if !out.iter().any(|p| (0..4).all(|k| (p[k] - plane[k]).abs() < 1e-6)) {
+                    out.push(plane);
+                }
+            }
+        }
+        out
+    }
+
     /// Walks through the copies of D around each edge, which should come back to D
     /// after one turn.
     fn check_edges(&self, active: &[Element]) -> Edges {
@@ -585,6 +602,10 @@ pub struct Domain {
     /// larger polyhedron cut out by the elements found, unless there is a proof that
     /// there is no domain.
     pub outline: Vec<Rim>,
+    /// Where that polyhedron meets the sphere, and which of those places are unfinished.
+    pub openings: Vec<Opening>,
+    /// Planes that would cut it next. What is outside any of them isn't in the domain.
+    pub cuts: Vec<[f32; 4]>,
 }
 
 pub(crate) fn pack_spinor(s: &Spinor) -> [f32; 4] {
@@ -1150,6 +1171,8 @@ impl Domain {
             full,
             cusp_count,
             outline: if !rough && !bad_base { poly.outline() } else { vec![] },
+            cuts: if !complete && !rough && !bad_base { poly.next_cuts(&active) } else { vec![] },
+            openings: if !rough && !bad_base { openings(&active) } else { vec![] },
             letters: vec![],
             proof: None,
             imprecise: false,
