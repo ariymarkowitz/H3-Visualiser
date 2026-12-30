@@ -37,6 +37,8 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
 - The red edges correspond to isometry 1, and the blue edges correspond to isometry 2. The darker shade (lighter shade in dark mode) indicates that the directed edge pointing away from the origin corresponds to the inverse of the corresponding generator.
 
+- The checkbox next to each isometry hides its edges, along with everything past them. The isometry is still part of the group, so nothing else changes.
+
 - The animation buttons will animate the transformation of the graph by either of the given matrices.
 
 - The 'Action' dropdown changes the matrices. 'Undo' goes back, one action at a time, until they are typed in or chosen from the examples.

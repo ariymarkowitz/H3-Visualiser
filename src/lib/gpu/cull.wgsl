@@ -69,8 +69,11 @@ fn cullEdges(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
   if (i >= arrayLength(&edges)) { return; }
   let edge = edges[i];
-  let x = moved(vertices[edge.x].xyz);
-  let y = moved(vertices[edge.y & INDEX_MASK].xyz);
+  let first = vertices[edge.x];
+  let second = vertices[edge.y & INDEX_MASK];
+  if (!isShown(first) || !isShown(second) || frame.generators[edge.y >> 28u].w < 0.0) { return; }
+  let x = moved(first.xyz);
+  let y = moved(second.xyz);
   let a = toBall(x);
   let b = toBall(y);
   let clipA = frame.viewProj * vec4f(a, 1.0);
@@ -128,7 +131,7 @@ fn cullEdges(@builtin(global_invocation_id) id: vec3u) {
 @compute @workgroup_size(64)
 fn cullNodes(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
-  if (i >= arrayLength(&vertices)) { return; }
+  if (i >= arrayLength(&vertices) || !isShown(vertices[i])) { return; }
   let p = toBall(moved(vertices[i].xyz));
   let clip = frame.viewProj * vec4f(p, 1.0);
   if (offScreen(clip, clip)) { return; }

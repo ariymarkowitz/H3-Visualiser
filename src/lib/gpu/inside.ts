@@ -17,6 +17,8 @@ interface Colors {
   background: RGB
   foreground: RGB
   generators: RGB[]
+  // Whether to show the loop of each of the matrices.
+  shown: boolean[]
 }
 
 const TAN_HALF_FOV = 0.8
@@ -245,6 +247,8 @@ export class InsideView {
     // Each piece has the number of its isometry in place of its color, or -1 if it is the axis of a rotation.
     const pieces = new Float32Array(inside.pieces.slice(0))
     for (let i = 8; i < pieces.length; i += PIECE_FLOATS) {
+      // One that ends before it starts is never seen.
+      if (pieces[i] >= 0 && !colors.shown[pieces[i]]) pieces[i + 4] = 2
       pieces.set(pieces[i] < 0 ? AXIS_COLOR : colors.generators[2 * pieces[i]] ?? [0.5, 0.5, 0.5], i)
     }
     for (const buffer of this.#buffers) buffer.destroy()

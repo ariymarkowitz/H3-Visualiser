@@ -9,6 +9,7 @@ export const DEFAULT_DEPTH = 10
 export interface UrlState {
   depth: number
   matrices: [CMat, CMat]
+  // Whether to show the edges of each.
   showIso: boolean[]
 }
 
@@ -44,9 +45,8 @@ export function serializeState(state: UrlState): string {
   const params = new URLSearchParams()
   params.append('d', state.depth.toString())
   for (let i = 0; i < 2; i++) {
-    if (!state.showIso[i]) continue
     params.append(KEYS[i].m, state.matrices[i].flatMap(z => [z.re, z.im]).join(' '))
-    params.append(KEYS[i].show, '1')
+    params.append(KEYS[i].show, state.showIso[i] ? '1' : '0')
   }
   const url = new URL(window.location.href)
   return `${url.origin}${url.pathname}?${params}`

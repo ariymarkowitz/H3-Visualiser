@@ -1553,6 +1553,40 @@ fn dropping() {
     });
 }
 
+/// The marks are what is left when the edges of one of the matrices are taken away.
+#[test]
+fn hidden_branches() {
+    for (name, g) in [("schottky", schottky()), ("figure eight", figure_eight()), ("parabolic", parabolic()), ("modular", modular()), ("torsion cusp", torsion_and_cusp())] {
+        let mut tree = Tree::default();
+        tree.build(&g, 12, 0.005, 600_000);
+        let marks: Vec<u32> = tree.gpu_vertices.iter().map(|v| v[3] as u32).collect();
+        assert!(marks.iter().all(|m| m & 8 != 0) && marks[0] == 15, "{name}");
+        assert!(marks[1..].iter().all(|m| m & 4 == 0), "{name}");
+        for k in 0..2 {
+            let mut reached = vec![false; marks.len()];
+            reached[0] = true;
+            loop {
+                let before = reached.iter().filter(|&&r| r).count();
+                for &[v, w] in &tree.gpu_edges {
+                    let (v, end) = (v as usize, (w & 0x0fffffff) as usize);
+                    if tree.gens[(w >> 28) as usize].label / 2 == k && (reached[v] || reached[end]) {
+                        (reached[v], reached[end]) = (true, true);
+                    }
+                }
+                if before == reached.iter().filter(|&&r| r).count() {
+                    break;
+                }
+            }
+            let count = reached.iter().filter(|&&r| r).count();
+            println!("hidden {name:12} {count} of {} left with only matrix {k}", marks.len());
+            assert!(count > 1 || g[k as usize].orbit_point().0 < 1.0 + 1e-9, "{name}");
+            for (i, &r) in reached.iter().enumerate() {
+                assert_eq!(r, marks[i] >> k & 1 == 1, "{name} vertex {i} with only matrix {k}");
+            }
+        }
+    }
+}
+
 /// An isometry that fixes the origin has edges of no length, but the graph goes on past them.
 #[test]
 fn graph_goes_on_past_short_edges() {

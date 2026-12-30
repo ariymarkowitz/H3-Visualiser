@@ -21,8 +21,9 @@
   let matrices: [CMat, CMat] = $state(initial.matrices)
   let showIso = $state(initial.showIso)
 
-  let activeIdx = $derived([0, 1].filter(i => showIso[i] && !mIsSingular(matrices[i])))
+  let activeIdx = $derived([0, 1].filter(i => !mIsSingular(matrices[i])))
   let gens = $derived(activeIdx.map(i => matrices[i]))
+  let shown = $derived(activeIdx.map(i => showIso[i]))
   let rawColors = $derived(activeIdx.map(i => getTheme().canvas.isometryColors[i]))
   let letterColors = $derived(activeIdx.map(i => getTheme().canvas.limitSetColors[i]))
   let limitSetColor: LimitSetColor = $state('generator')
@@ -123,14 +124,14 @@
     actions.start(action)
   }
 
-  let exampleName = $derived(examples.find(ex => matchesExample(ex, { matrices, showIso }))?.name ?? '')
+  let exampleName = $derived(examples.find(ex => matchesExample(ex, matrices))?.name ?? '')
 
   function loadExample(name: string) {
     const ex = examples.find(ex => ex.name === name)
     if (!ex) return
     depth = ex.depth
     matrices = structuredClone(ex.matrices)
-    showIso = [...ex.showIso]
+    showIso = [true, true]
   }
 
   function matrixMakeDeterminantOne(id: number, elt: number) {
@@ -157,7 +158,7 @@
   <div class="render-container">
     <Renderer
       bind:this={picture}
-      {gens} {rawColors} {letterColors} {depth} {limitSetColor} {limitSetVisibility} {domainStyle} {animateIso} {inside}
+      {gens} {rawColors} {letterColors} {shown} {depth} {limitSetColor} {limitSetVisibility} {domainStyle} {animateIso} {inside}
       onstatus={s => status = s}
       ongens={setGens}
       ondragged={actions.record}

@@ -25,8 +25,10 @@ struct Frame {
   off: f32,
   // The generator whose vertex next to the origin is held, from 1. Negative if it is its edge.
   held: f32,
-  // Color, and hyperbolic length of edges, for each generator.
+  // Color, and hyperbolic length of edges, for each generator. The length is negative if they are hidden.
   generators: array<vec4f, 4>,
+  // The mark on the vertices to show. See mark in wasm/src/tree.rs.
+  shown: f32,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -55,6 +57,11 @@ fn pixelAt(p: vec3f) -> f32 {
 // Radius at p of a tube with constant hyperbolic radius.
 fn tubeRadius(p: vec3f) -> f32 {
   return frame.tube * max(1.0 - dot(p, p), 0.0);
+}
+
+// Whether a vertex isn't hidden, along with the edges to it. The mark comes after its place.
+fn isShown(vertex: vec4f) -> bool {
+  return (u32(vertex.w) & u32(frame.shown)) != 0u;
 }
 
 // Whether a vertex at p is big enough to draw.

@@ -8,6 +8,8 @@
     // For each isometry in gens, the colors of it and its inverse.
     rawColors: string[][]
     letterColors: string[][]
+    // Whether to show the edges of each isometry in gens, and everything past them.
+    shown: boolean[]
     limitSetColor: LimitSetColor
     limitSetVisibility: LimitSetVisibility
     // Shown only if one is found.
@@ -40,7 +42,7 @@
   import { type CMat } from './math/math'
   import { getTheme } from '../style/themes/themes.svelte'
 
-  let { depth, gens, rawColors, letterColors, limitSetColor, limitSetVisibility, domainStyle, animateIso, inside = false, onstatus, ongens, ondragged, children }: RendererProps = $props()
+  let { depth, gens, rawColors, letterColors, shown, limitSetColor, limitSetVisibility, domainStyle, animateIso, inside = false, onstatus, ongens, ondragged, children }: RendererProps = $props()
 
   let canvas: HTMLCanvasElement
   let renderer: Renderer | undefined = $state.raw()
@@ -62,6 +64,7 @@
       axes: theme.canvas.axisColors.map(parseColor),
       generators: rawColors.flat().map(parseColor),
       letters: letterColors.flat().map(parseColor),
+      shown,
       limitSetColor,
       limitSetVisibility,
       domain: parseColor(theme.canvas.domainColor),

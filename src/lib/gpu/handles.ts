@@ -62,6 +62,8 @@ const equal = (a: CMat, b: CMat) => a.every((z: Complex, i) => z.re === b[i].re 
 export class Handles {
   // What the pointer is over, or is dragging.
   held: Handle | undefined
+  // Whether the edges of each isometry are there to drag.
+  shown: boolean[] = []
   onchange: ((gens: CMat[]) => void) | undefined
   // Called after a drag that changed something, with what the generators were before.
   ondone: ((before: CMat[]) => void) | undefined
@@ -164,7 +166,7 @@ export class Handles {
 
   #pick(at: Point, finger: boolean): Handle | undefined {
     if (!this.#canGrab()) return undefined
-    const vertices = this.#gens.flatMap((_, isometry) => [false, true].map(inverse => {
+    const vertices = this.#gens.flatMap((_, isometry) => (this.shown[isometry] ? [false, true] : []).map(inverse => {
       const handle: Handle = { isometry, inverse, part: 'vertex' }
       return { handle, p: this.#vertex(handle) }
     })).filter(({ p }) => vnorm(p) > 1e-3).map(({ handle, p }) => ({ handle, end: this.#project(p) }))

@@ -33,6 +33,8 @@ export interface Look {
   // Colors of g₁, g₁⁻¹, g₂, g₂⁻¹ in the tree and in the limit set.
   generators: RGB[]
   letters: RGB[]
+  // Whether to show the edges of each of the matrices. If not, everything past them is hidden too.
+  shown: boolean[]
   limitSetColor: LimitSetColor
   limitSetVisibility: LimitSetVisibility
   // The color of the Dirichlet domain, when it is plain.
@@ -143,7 +145,7 @@ const MIN_DENSITY_GROUPS = 256
 const GROUP_POINTS = 64 * 128
 const DENSITY_POINTS = DENSITY_BATCHES * DENSITY_GROUPS * GROUP_POINTS
 
-const FRAME_FLOATS = 76
+const FRAME_FLOATS = 80
 const LIMIT_FLOATS = 32
 const DOMAIN_FLOATS = 24
 const DENSITY_FLOATS = 24
@@ -599,6 +601,7 @@ export class Renderer {
     const colors = (l: Look) => JSON.stringify([l.limitSetColor, l.letters, l.foreground])
     if (!old || colors(old) !== colors(look)) this.#clearStored()
     this.#look = look
+    this.handles.shown = look.shown
     this.#paint = undefined
     this.#device.queue.writeBuffer(this.#axesUniform, 0, new Float32Array(look.axes.flatMap(c => [...c, 1])))
     this.#insideStale = true
@@ -1010,7 +1013,9 @@ export class Renderer {
     set(48, look.background, 0.7)
     set(52, look.foreground, 0.013)
     f.set([width, height, off, this.#held], 56)
-    this.#tree?.generators.forEach((g, i) => set(60 + 4 * i, look.generators[g.label] ?? look.foreground, g.length))
+    this.#tree?.generators.forEach((g, i) => set(60 + 4 * i, look.generators[g.label] ?? look.foreground, look.shown[g.label >> 1] ? g.length : -1))
+    // The marks are for only the first, only the second, only the vertex at the origin, and everything.
+    f[76] = look.shown.every(x => x) ? 8 : look.shown.some(x => x) ? 1 << look.shown.indexOf(true) : 4
     queue.writeBuffer(this.#frameUniform, 0, f)
 
     const domain = this.#domain

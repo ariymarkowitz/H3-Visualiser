@@ -72,7 +72,7 @@ pub struct Tree {
     vertices: Vec<Vertex>,
     /// Open-addressing hash table of vertex ids, keyed by cell.
     table: Vec<u32>,
-    /// Per vertex: hyperboloid v (t follows from it), and word length.
+    /// Per vertex: hyperboloid v (t follows from it), and its marks; see `mark`.
     pub gpu_vertices: Vec<[f32; 4]>,
     /// Per edge: start vertex, and end vertex with the generator in the top 4 bits.
     pub gpu_edges: Vec<[u32; 2]>,
@@ -105,6 +105,32 @@ impl Tree {
     /// whose edges are all shorter than `min_size` in the ball are not expanded,
     /// unless that is only because their generators hardly move anything.
     pub fn build(&mut self, input: &[M], depth: u32, min_size: f64, max_vertices: usize) {
+        self.search(input, depth, min_size, max_vertices);
+        self.mark(input);
+    }
+
+    /// Marks the vertices that can be reached without some of the input matrices, so that the
+    /// edges of those can be hidden along with everything past them: 1 if it only takes the
+    /// first, 2 if it only takes the second, 4 for the origin, and 8 for all of them.
+    fn mark(&mut self, input: &[M]) {
+        let mut marks = vec![8u8; self.vertices.len()];
+        marks[0] = 15;
+        for (k, m) in input.iter().enumerate().filter_map(|(k, m)| Some((k, m.normalized()?))) {
+            // Those are its powers.
+            for step in [m, m.inv()] {
+                let mut at = 0;
+                while let Some(next) = self.find_element(&self.vertices[at].m.mul(&step)).filter(|&v| marks[v] >> k & 1 == 0) {
+                    marks[next] |= 1 << k;
+                    at = next;
+                }
+            }
+        }
+        for (vertex, mark) in self.gpu_vertices.iter_mut().zip(marks) {
+            vertex[3] = mark as f32;
+        }
+    }
+
+    fn search(&mut self, input: &[M], depth: u32, min_size: f64, max_vertices: usize) {
         self.gens = symmetric_generators(input);
         self.vertices.clear();
         self.gpu_vertices.clear();
@@ -121,12 +147,12 @@ impl Tree {
         // How much shorter an edge can be than those before it, past each generator.
         let shorter: Vec<f64> = self.gens.iter().map(|g| (-g.length).exp()).collect();
 
-        self.find_or_add(M::ID, 0);
+        self.find_or_add(M::ID);
         self.vertices[0].size = 1.0;
 
         // Ids are assigned in discovery order, so each level is a range of ids.
         let mut level_start = 0;
-        for d in 0..depth {
+        for _ in 0..depth {
             let level_end = self.vertices.len();
             for v in level_start..level_end {
                 let Vertex { m, ball, size, gen, .. } = self.vertices[v];
@@ -143,7 +169,7 @@ impl Tree {
                         continue;
                     }
                     let n = self.vertices.len();
-                    let w = self.find_or_add(m.mul(&self.gens[gi].m), d + 1);
+                    let w = self.find_or_add(m.mul(&self.gens[gi].m));
                     if w <= v {
                         // w was expanded before v and drew this edge then.
                         continue;
@@ -219,9 +245,13 @@ impl Tree {
         if self.broken.is_empty() { &self.gpu_edges } else { &self.fitting }
     }
 
-    fn find_or_add(&mut self, m: M, depth: u32) -> usize {
+    /// The vertex for this element, if it was found.
+    fn find_element(&self, m: &M) -> Option<usize> {
         let (t, v) = m.orbit_point();
-        let ball = scale(v, 1.0 / (t + 1.0));
+        self.find_at(m, t, scale(v, 1.0 / (t + 1.0)))
+    }
+
+    fn find_at(&self, m: &M, t: f64, ball: V3) -> Option<usize> {
         let pos = ball.map(|x| x / CELL_SIZE + CELL_OFFSET);
         let home = pos.map(|x| x.round() as i32);
         // For each axis, the neighbouring cell if it is within the margin.
@@ -235,15 +265,24 @@ impl Tree {
                 continue;
             }
             let at = |i: usize| home[i].wrapping_add(if corner >> i & 1 == 1 { near[i] } else { 0 });
-            if let Some(id) = self.find(hash_cell(at(0), at(1), at(2)), &m, eps) {
-                return id;
+            if let Some(id) = self.find(hash_cell(at(0), at(1), at(2)), m, eps) {
+                return Some(id);
             }
         }
+        None
+    }
 
+    fn find_or_add(&mut self, m: M) -> usize {
+        let (t, v) = m.orbit_point();
+        let ball = scale(v, 1.0 / (t + 1.0));
+        if let Some(id) = self.find_at(&m, t, ball) {
+            return id;
+        }
         let id = self.vertices.len();
-        let cell = hash_cell(home[0], home[1], home[2]);
+        let [x, y, z] = ball.map(|x| (x / CELL_SIZE + CELL_OFFSET).round() as i32);
+        let cell = hash_cell(x, y, z);
         self.vertices.push(Vertex { m, ball, size: 0.0, cell, gen: NO_GEN, parent: 0 });
-        self.gpu_vertices.push([v[0] as f32, v[1] as f32, v[2] as f32, depth as f32]);
+        self.gpu_vertices.push([v[0] as f32, v[1] as f32, v[2] as f32, 0.0]);
         if 2 * self.vertices.len() > self.table.len() {
             self.table = vec![EMPTY; 2 * self.table.len()];
             for id in 0..=id {
