@@ -1,6 +1,6 @@
 //! Checks on the app's example groups, whose limit sets are known.
 
-use h3_core::{actions::{run, Action}, discrete::{find_proof_in_words, product, Proof}, domain::*, guess::{degenerate_ends, has_degenerate_end, Guess}, hyperboloid::lorentz, inside::Inside, math::*, tree::Tree, walk::{limits, Limits}};
+use h3_core::{actions::{run, Action}, discrete::{find_proof_in_words, product, Proof}, domain::*, guess::{degenerate_ends, has_degenerate_end, Guess}, hyperboloid::{lorentz, space, unit_vector}, inside::{nearest_arc, Inside}, math::*, tree::Tree, walk::{limits, Limits}};
 use std::{f64::consts::PI, time::Instant};
 
 fn m(e: [(f64, f64); 4]) -> M {
@@ -1605,5 +1605,54 @@ fn graph_goes_on_past_short_edges() {
             let close = |w: &[f32; 4]| (0..3).all(|i| (w[i] - at[i]).abs() < 1e-3 * t);
             assert!(t > 20.0 || tree.gpu_vertices.iter().any(close), "{name}: {at:?}");
         }
+    }
+}
+
+/// The limit set of a Fuchsian group is a circle, with a surface on each side of it. They get close together
+/// near a cusp, but the sky there still has to be the color of the right one.
+#[test]
+fn sky_by_a_cusp() {
+    let pinched = [
+        m([(1.0457593057035472, -0.512686410752638), (1.6271508443051015, -0.10166637049000966), (0.1578102149066531, 0.03869883326809388), (0.9542254155648937, 0.5126135601961059)]),
+        m([(0.9707023508243815, 0.12922076118118064), (0.006828814059430641, 0.0028432926743311463), (2.370278866462003, 0.1218403494965198), (1.029295197842593, -0.12922107989979148)]),
+    ];
+    // What is pinched isn't quite parabolic, so its fixed points, and the circle, are a little out.
+    for (name, g, exact) in [("sanov", sanov(), 1e-6), ("torus", torus(), 1e-6), ("pinched", pinched, 5e-3)] {
+        let d = Domain::build(&g);
+        let inside = Inside::build(&d, &g);
+        assert_eq!(inside.sky.len(), d.openings.len(), "{name}");
+        // The circle goes through these, as seen from the middle of the domain.
+        let base = M::from_slice(&d.base.map(f64::from));
+        let fixed = |m: M| to_sphere(unit(base.inv().mul(&m).mul(&base).limit_points()[0]));
+        let [p, q, r] = [fixed(g[0]), fixed(g[1]), fixed(g[0].mul(&g[1]).mul(&g[0]))];
+        let normal = unit_vector(cross(sub(q, p), sub(r, p)));
+        let height = dot(normal, p);
+        let mut found = [vec![], vec![]];
+        let mut check = |v: V3| {
+            let side = dot(normal, v) - height;
+            let in_sky = d.openings.iter().all(|o| dot(space(o.plane.map(f64::from)), v) < o.plane[3] as f64 - 1e-7);
+            if in_sky && side.abs() > exact {
+                found[(side > 0.0) as usize].push(inside.sky[nearest_arc(&d.openings, v).unwrap()]);
+            }
+        };
+        sphere(20_000).into_iter().for_each(&mut check);
+        let everywhere: Vec<V3> = sphere(2000).into_iter().collect();
+        for o in d.openings.iter().filter(|o| o.arc[3] <= 1.0) {
+            // Around both ends of each arc, closer and closer.
+            let (n, a) = (space(o.plane.map(f64::from)), space(o.arc.map(f64::from)));
+            let (off, extent) = (o.plane[3] as f64, o.arc[3] as f64);
+            for s in [-1.0, 1.0] {
+                let across = scale(cross(n, a), s * (1.0 - extent * extent).max(0.0).sqrt());
+                let end: V3 = std::array::from_fn(|i| off * n[i] + (1.0 - off * off).sqrt() * (extent * a[i] + across[i]));
+                for e in [0.1, 0.03, 0.01, 0.003, 0.001] {
+                    everywhere.iter().for_each(|w| check(unit_vector(std::array::from_fn(|i| end[i] + e * w[i]))));
+                }
+            }
+        }
+        println!("sky {name}: {} and {} places", found[0].len(), found[1].len());
+        for side in &found {
+            assert!(side.len() > 1000 && side.iter().all(|x| *x == side[0]), "{name}");
+        }
+        assert_ne!(found[0][0], found[1][0], "{name}");
     }
 }

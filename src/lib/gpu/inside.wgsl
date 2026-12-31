@@ -22,8 +22,10 @@ struct Inside {
   // How many planes a ray can leave by: the faces, and the walls in front of unfinished parts.
   planeCount: u32,
   viewport: vec2f,
+  // How many surfaces the sky is made of.
+  surfaceCount: u32,
   // This keeps the next one in line.
-  spare: vec2u,
+  spare: u32,
   // The vertex of the tree, with t negated.
   vertex: vec4f,
   // How many of the openings are unfinished. They come first.
@@ -95,7 +97,8 @@ struct Piece {
 // The camera's comes first.
 @group(0) @binding(1) var<storage, read> frames: array<Frame>;
 @group(0) @binding(2) var<storage, read> pieces: array<Piece>;
-// Colors for each part of the sphere at infinity, on an octahedral map.
+// How long the same length is at each place in the sky, on an octahedral map, then the color of the sky if it
+// has no edges, and that of the surface that each of the openings is part of.
 @group(0) @binding(3) var<storage, read> sky: array<u32>;
 
 @group(0) @binding(6) var<storage, read> openings: array<Opening>;
@@ -122,7 +125,6 @@ override UNFINISHED: bool = false;
 // Whether it has many small faces, as unfinished ones do.
 override MANY_FACES: bool = false;
 
-const SKY_SIZE = 96.0;
 // Matches ruler.rs.
 const RULER_SIZE = 65.0;
 // These match frames.rs.
@@ -216,17 +218,13 @@ fn atInfinity(s: vec4f) -> vec4f {
   return vec4f(dot(s.xy, s.zw), s.x * s.w - s.y * s.z, 0.5 * (a - b), 0.5 * (a + b));
 }
 
-// Where a direction is on the map of the sky, from 0 to 1.
+// Where a direction is on an octahedral map of the sphere, from 0 to 1.
 fn onMap(v: vec3f) -> vec2f {
   var p = v.xy / (abs(v.x) + abs(v.y) + abs(v.z));
   if (v.z < 0.0) { p = (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0)); }
   return p * 0.5 + 0.5;
 }
 
-fn skyColor(v: vec3f) -> vec3f {
-  let texel = vec2u(clamp(onMap(v) * SKY_SIZE, vec2f(0.0), vec2f(SKY_SIZE - 1.0)));
-  return unpack4x8unorm(sky[texel.y * u32(SKY_SIZE) + texel.x]).rgb;
-}
 
 // Lays the picture over the canvas. It uses the top left of its texture.
 @group(0) @binding(4) var picture: texture_2d<f32>;
@@ -246,7 +244,7 @@ fn skyLength(v: vec3f) -> f32 {
   let place = onMap(v) * (RULER_SIZE - 1.0);
   let corner = clamp(floor(place), vec2f(0.0), vec2f(RULER_SIZE - 2.0));
   let part = place - corner;
-  let at = u32(SKY_SIZE * SKY_SIZE + corner.y * RULER_SIZE + corner.x);
+  let at = u32(corner.y * RULER_SIZE + corner.x);
   let below = at + u32(RULER_SIZE);
   return mix(
     mix(bitcast<f32>(sky[at]), bitcast<f32>(sky[at + 1u]), part.x),
@@ -294,6 +292,26 @@ fn arcDistance(opening: Opening, v: vec3f) -> f32 {
   let side = v - height * opening.plane.xyz;
   if (dot(side, opening.arc.xyz) < opening.arc.w * length(side)) { return 4.0; }
   return acos(height) - acos(opening.plane.w);
+}
+
+// The color of the surface at a place in the sky, which is that of the nearest arc around it. Near a cusp two
+// surfaces get as close as you like, so this has to be exact.
+fn skyColor(v: vec3f) -> vec3f {
+  let colors = u32(RULER_SIZE * RULER_SIZE);
+  // The first color is for when there are no arcs.
+  var best = 0u;
+  if (inside.surfaceCount > 1u) {
+    var nearest = 5.0;
+    let list = i32(inside.arcLists) + 2 * cellOf(v, ARC_GRID);
+    for (var k = nearby[list]; k < nearby[list + 1]; k++) {
+      let away = arcDistance(openings[nearby[k]], v);
+      if (away < nearest) {
+        nearest = away;
+        best = nearby[k] + 1u;
+      }
+    }
+  }
+  return unpack4x8unorm(sky[colors + best]).rgb;
 }
 
 // Whether a point of the domain is towards an unfinished opening, given its direction from the middle

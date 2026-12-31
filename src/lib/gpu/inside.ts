@@ -30,9 +30,6 @@ const PIECE_FLOATS = 16
 const MANY_FACES = 30
 // How close the camera can get to where the domain is unfinished.
 const WALL_GAP = 0.08
-// The entries in the maps of the sphere at infinity. Matches inside.wgsl.
-const SKY_TEXELS = 96 ** 2
-const RULER_TEXELS = 65 ** 2
 const SKIES: RGB[] = [[0.45, 0.68, 0.95], [0.98, 0.72, 0.42], [0.5, 0.82, 0.55], [0.8, 0.6, 0.92], [0.95, 0.6, 0.66], [0.85, 0.82, 0.45]]
 
 // How fast to fly, per second, and how quickly that is reached (ms).
@@ -91,7 +88,8 @@ export class InsideView {
   #uniform: GPUBuffer
   #buffers: GPUBuffer[] = []
   #bindings: GPUBindGroup | undefined
-  #sky: GPUBuffer
+  // How many surfaces the sky is made of.
+  #surfaces = 0
 
   #faces: Face[] = []
   #camera: Camera
@@ -171,7 +169,6 @@ export class InsideView {
     this.#signSampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear' })
     this.#signPicture = signTexture(device)
     this.#uniform = device.createBuffer({ size: 4 * UNIFORM_FLOATS, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-    this.#sky = device.createBuffer({ size: 4 * (SKY_TEXELS + RULER_TEXELS), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
 
     const options = { signal: this.#abort.signal }
     canvas.addEventListener('pointerdown', this.#down, options)
@@ -288,22 +285,23 @@ export class InsideView {
       if (pieces[i] >= 0 && !colors.shown[pieces[i]]) pieces[i + 4] = 2
       pieces.set(pieces[i] < 0 ? AXIS_COLOR : colors.generators[2 * pieces[i]] ?? [0.5, 0.5, 0.5], i)
     }
+    // The numbers of the surfaces give their colors, after the ruler.
+    const skies = SKIES.map(color => {
+      const [r, g, b] = color.map((x, i) => Math.round(255 * (0.85 * x + 0.15 * colors.background[i])))
+      return r | (g << 8) | (b << 16)
+    })
+    const surfaces = [...new Uint32Array(inside.sky)]
+    this.#surfaces = new Set(surfaces).size
+    const skyData = new Uint32Array([...new Uint32Array(inside.ruler), skies[0], ...surfaces.map(surface => skies[surface % skies.length])])
     for (const buffer of this.#buffers) buffer.destroy()
-    this.#buffers = [inside.frames, pieces, this.#openings, inside.neighbors, inside.exits, inside.steps, inside.nearby].map(data => {
+    this.#buffers = [inside.frames, pieces, this.#openings, inside.neighbors, inside.exits, inside.steps, inside.nearby, skyData].map(data => {
       // A binding can't be empty, so there is room for at least one of each.
       const buffer = this.#device.createBuffer({ size: Math.max(data.byteLength, 4 * FRAME_FLOATS), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       this.#device.queue.writeBuffer(buffer, 0, data)
       return buffer
     })
-    // The number of the surface at each place gives its color.
-    const skies = SKIES.map(color => {
-      const [r, g, b] = color.map((x, i) => Math.round(255 * (0.85 * x + 0.15 * colors.background[i])))
-      return r | (g << 8) | (b << 16)
-    })
-    this.#device.queue.writeBuffer(this.#sky, 0, new Uint32Array(inside.sky).map(surface => skies[surface % skies.length]))
-    this.#device.queue.writeBuffer(this.#sky, 4 * SKY_TEXELS, inside.ruler)
-    const [frameBuffer, pieceBuffer, openingBuffer, neighborBuffer, exits, steps, nearby] = this.#buffers
-    const bound = { 0: this.#uniform, 1: frameBuffer, 2: pieceBuffer, 3: this.#sky, 6: openingBuffer, 7: neighborBuffer, 8: exits, 9: steps, 10: nearby }
+    const [frameBuffer, pieceBuffer, openingBuffer, neighborBuffer, exits, steps, nearby, sky] = this.#buffers
+    const bound = { 0: this.#uniform, 1: frameBuffer, 2: pieceBuffer, 3: sky, 6: openingBuffer, 7: neighborBuffer, 8: exits, 9: steps, 10: nearby }
     this.#bindings = this.#device.createBindGroup({
       layout: this.#layout,
       entries: [
@@ -411,6 +409,7 @@ export class InsideView {
     f.set([...colors.background, (2 * TAN_HALF_FOV) / height, ...colors.foreground], 0)
     u[7] = this.#faces.length + this.#walls.length
     f.set([width, height], 8)
+    u[10] = this.#surfaces
     f.set(negated(this.#vertex), 12)
     u[16] = this.#unfinished
     f[17] = this.#reach && Math.cosh(this.#reach)

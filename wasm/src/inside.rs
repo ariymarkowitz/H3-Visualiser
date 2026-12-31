@@ -35,7 +35,7 @@ pub struct Inside {
     pub steps: Vec<[f32; 12]>,
     /// The lists from `Scene::all`, and then those of the arcs.
     pub nearby: Vec<u32>,
-    /// The number of the surface at each place in the sky.
+    /// The number of the surface that each of the openings is part of.
     pub sky: Vec<u32>,
     pub ruler: Vec<f32>,
     pub signs: Vec<[f32; 12]>,
@@ -56,12 +56,11 @@ fn seen(from: &Lorentz, p: Point) -> Point {
     apply(&inverse(from), p)
 }
 
-/// Whether a direction is towards an unfinished opening, going by which arc is the nearest. This is
-/// isUnfinished in inside.wgsl for a point in the domain.
-fn is_unfinished(openings: &[Opening], v: V3) -> bool {
+/// Which arc around the openings is the nearest to a direction in one of them.
+pub fn nearest_arc(openings: &[Opening], v: V3) -> Option<usize> {
     let mut nearest = f64::INFINITY;
-    let mut unfinished = openings.first().is_some_and(|o| o.unfinished[0] > 0.0);
-    for o in openings {
+    let mut out = None;
+    for (i, o) in openings.iter().enumerate() {
         let (plane, arc) = (o.plane.map(f64::from), o.arc.map(f64::from));
         let n = space(plane);
         let height = dot(n, v).clamp(-1.0, 1.0);
@@ -71,10 +70,17 @@ fn is_unfinished(openings: &[Opening], v: V3) -> bool {
         }
         let distance = height.acos() - plane[3].acos();
         if distance < nearest {
-            (nearest, unfinished) = (distance, o.unfinished[0] > 0.0);
+            (nearest, out) = (distance, Some(i));
         }
     }
-    unfinished
+    out
+}
+
+/// Whether a direction is towards an unfinished opening. This is isUnfinished in inside.wgsl for a point in the
+/// domain.
+fn is_unfinished(openings: &[Opening], v: V3) -> bool {
+    // The unfinished ones come first.
+    nearest_arc(openings, v).or(Some(0)).and_then(|i| openings.get(i)).is_some_and(|o| o.unfinished[0] > 0.0)
 }
 
 /// For each cell of a finer grid, which of the arcs around the openings could be the nearest one to a place on

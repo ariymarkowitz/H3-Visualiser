@@ -4,9 +4,10 @@ use crate::domain::Domain;
 use crate::faces::*;
 use crate::hyperboloid::*;
 use crate::math::*;
+use crate::openings::Opening;
 use std::collections::HashMap;
 
-/// Along each side of the map of the sphere at infinity. Matches SKY_SIZE in inside.wgsl.
+/// Along each side of the map of the sphere at infinity that is used to compare the sizes of the surfaces.
 const SIZE: usize = 96;
 
 /// The direction at a place on a map, from -1 to 1 each way. The map is an octahedron with half of it folded
@@ -60,12 +61,12 @@ fn enter(faces: &[Face], mut v: V3) -> V3 {
     v
 }
 
-/// The number of the surface at each place on the map. The landmarks say which surface has which number, so
+/// The number of the surface that each of the domain's openings is part of. The landmarks say which surface has which number, so
 /// that depends only on the isometries, and not on what they were before.
 pub fn sky(domain: &Domain, gens: &[M], base: &M) -> Vec<u32> {
     let faces = &domain.faces;
     let at = |i: usize| (2 * i + 1) as f64 / SIZE as f64 - 1.0;
-    let mut labels: Vec<Option<usize>> = (0..SIZE * SIZE).map(|i| domain.surfaces.at(octahedron(at(i % SIZE), at(i / SIZE)))).collect();
+    let labels: Vec<Option<usize>> = (0..SIZE * SIZE).map(|i| domain.surfaces.at(octahedron(at(i % SIZE), at(i / SIZE)))).collect();
     let mut counts: HashMap<usize, usize> = HashMap::new();
     let mut order: Vec<usize> = vec![];
     for &label in labels.iter().flatten() {
@@ -76,6 +77,13 @@ pub fn sky(domain: &Domain, gens: &[M], base: &M) -> Vec<u32> {
         *count += 1;
     }
     order.sort_by_key(|label| std::cmp::Reverse(counts[label]));
+    // Some can be too small to be on the map.
+    let surface = |o: &Opening| (o.unfinished[1] >= 0.0).then_some(o.unfinished[1] as usize);
+    for label in domain.openings.iter().filter_map(surface) {
+        if !order.contains(&label) {
+            order.push(label);
+        }
+    }
 
     let mut numbers: HashMap<usize, usize> = HashMap::new();
     let give = |label: usize, mut number: usize, numbers: &mut HashMap<usize, usize>| {
@@ -114,14 +122,5 @@ pub fn sky(domain: &Domain, gens: &[M], base: &M) -> Vec<u32> {
             give(label, 0, &mut numbers);
         }
     }
-    // Spread a little past the edges, where a texel is only partly in the domain.
-    for _ in 0..2 {
-        let old = labels.clone();
-        let near = |i: usize, step: isize| i.checked_add_signed(step).and_then(|j| old.get(j).copied().flatten());
-        let n = SIZE as isize;
-        for (i, label) in labels.iter_mut().enumerate() {
-            *label = label.or_else(|| [-1, 1, -n, n].into_iter().find_map(|step| near(i, step)));
-        }
-    }
-    labels.iter().map(|label| label.map_or(0, |l| numbers[&l] as u32)).collect()
+    domain.openings.iter().map(|o| surface(o).map_or(0, |l| numbers[&l] as u32)).collect()
 }

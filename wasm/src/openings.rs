@@ -22,7 +22,8 @@ pub struct Opening {
     /// The unit vector from the middle of the circle to the middle of the arc, and the
     /// cosine of half the angle of the arc, or 2 if there is no arc.
     pub arc: [f32; 4],
-    /// 1 if the opening is unfinished, then padding.
+    /// 1 if the opening is unfinished, then the number that its surface has in `Surfaces`, or -1 if there is no
+    /// arc, then padding.
     pub unfinished: [f32; 4],
 }
 
@@ -236,10 +237,10 @@ impl Surfaces {
                 let middle = scale(sub(circle.at(a.from + a.turn / 2.0), circle.middle), 1.0 / circle.radius);
                 let half = if a.turn >= TAU { -1.0 } else { (a.turn / 2.0).cos() };
                 let state = self.unfinished[k] as u8 as f32;
-                out.push(Opening { plane, arc: pack_v3(middle, half), unfinished: [state, 0.0, 0.0, 0.0] });
+                out.push(Opening { plane, arc: pack_v3(middle, half), unfinished: [state, self.surface[k] as f32, 0.0, 0.0] });
             }
             if out.len() == before {
-                out.push(Opening { plane, arc: [0.0, 0.0, 0.0, 2.0], unfinished: [0.0; 4] });
+                out.push(Opening { plane, arc: [0.0, 0.0, 0.0, 2.0], unfinished: [0.0, -1.0, 0.0, 0.0] });
             }
         }
         out.sort_by(|a, b| b.unfinished[0].total_cmp(&a.unfinished[0]));
