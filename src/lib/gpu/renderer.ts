@@ -742,38 +742,35 @@ export class Renderer {
     const cuts = new Float32Array(domain.cuts)
     const colors: number[] = []
     const symbols: number[] = []
-    if (look.domainStyle === 'colored') {
-      const faces = readFaces(domain)
-      const planes = faces.map(({ normal }) => times(normal, 1 / Math.hypot(...normal.slice(0, 3))))
-      const middles = new Map<Face, number[]>()
-      let last: number[] = []
-      let color: RGB = look.domain
-      for (let i = 0; i < rims.length; i += 16) {
-        // The pieces of each face are together.
-        const plane = [...rims.subarray(i + 12, i + 16)]
-        if (plane.some((x, k) => x !== last[k])) {
-          const off = planes.map(p => Math.hypot(...p.map((x, k) => x - plane[k])))
-          const face = faces[off.indexOf(Math.min(...off))]
-          color = face.color
-          middles.set(face, [...rims.subarray(i + 8, i + 11)])
-          last = plane
-        }
-        // Each piece is a triangle, so if a cut reaches it, a corner is past that cut.
-        let reached = 0
-        for (let k = 0; k < cuts.length && !reached; k += 4) {
-          for (let c = i; c < i + 12; c += 4) {
-            if (cuts[k] * rims[c] + cuts[k + 1] * rims[c + 1] + cuts[k + 2] * rims[c + 2] > cuts[k + 3]) reached = 1
-          }
-        }
-        colors.push(...color, reached)
+    // A plain domain has the same color all over.
+    const faces = look.domainStyle === 'colored' ? readFaces(domain) : []
+    const planes = faces.map(({ normal }) => times(normal, 1 / Math.hypot(...normal.slice(0, 3))))
+    const middles = new Map<Face, number[]>()
+    let last: number[] = []
+    let color: RGB = look.domain
+    for (let i = 0; i < rims.length; i += 16) {
+      // The pieces of each face are together.
+      const plane = [...rims.subarray(i + 12, i + 16)]
+      if (faces.length > 0 && plane.some((x, k) => x !== last[k])) {
+        const off = planes.map(p => Math.hypot(...p.map((x, k) => x - plane[k])))
+        const face = faces[off.indexOf(Math.min(...off))]
+        color = face.color
+        middles.set(face, [...rims.subarray(i + 8, i + 11)])
+        last = plane
       }
-      const nextCuts = Array.from({ length: cuts.length / 4 }, (_, i) => [...cuts.subarray(4 * i, 4 * i + 4)])
-      for (const { face, middle, right, up, size, mirrored, shape } of gluingSymbols(faces, middles, nextCuts)) {
-        const ink = face.color.map((x, k) => 0.4 * x + 0.6 * look.foreground[k])
-        symbols.push(...middle, ...right, ...up, ...ink, shape, size, +mirrored, 0, 0)
+      // Each piece is a triangle, so if a cut reaches it, a corner is past that cut.
+      let reached = 0
+      for (let k = 0; k < cuts.length && !reached; k += 4) {
+        for (let c = i; c < i + 12; c += 4) {
+          if (cuts[k] * rims[c] + cuts[k + 1] * rims[c + 1] + cuts[k + 2] * rims[c + 2] > cuts[k + 3]) reached = 1
+        }
       }
-    } else {
-      for (let i = 0; i < rims.length; i += 16) colors.push(...look.domain, 0)
+      colors.push(...color, reached)
+    }
+    const nextCuts = Array.from({ length: cuts.length / 4 }, (_, i) => [...cuts.subarray(4 * i, 4 * i + 4)])
+    for (const { face, middle, right, up, size, mirrored, shape } of gluingSymbols(faces, middles, nextCuts)) {
+      const ink = face.color.map((x, k) => 0.4 * x + 0.6 * look.foreground[k])
+      symbols.push(...middle, ...right, ...up, ...ink, shape, size, +mirrored, 0, 0)
     }
     for (const b of this.#paintBuffers) b.destroy()
     this.#paintBuffers = [colors, symbols].map(data => this.#stored(new Float32Array(data)))
@@ -783,7 +780,7 @@ export class Renderer {
         this.#frameUniform, this.#domainUniform, outline, ...this.#paintBuffers, this.#shapes.createView({ dimension: '2d-array' }), this.#shapeSampler, openings, cutBuffer,
       ]),
       symbols: symbols.length / SYMBOL_FLOATS,
-      open: look.domainStyle === 'colored' && domain.unfinished > 0,
+      open: domain.unfinished > 0,
     }
     return this.#paint
   }

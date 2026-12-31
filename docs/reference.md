@@ -77,7 +77,8 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
     - The entries of the matrices are so large that rounding error hides the answer. Shorter generators of the same group may work.
 
 - The 'Dirichlet domain' dropdown shows the domain, or the approximate one. It is the set of points at least as close to a base point as to the rest of the base point's orbit, so the group's copies of it fill H3. The base point is the origin, unless some element of the group fixes the origin or nearly does; then another is used. If the limit set is the whole sphere, its visibility must be 'Partial' or 'None' for the domain to be seen.
-- 'Coloured' gives the faces of the domain that are glued together the same colour. They also have the same letter, placed so that the gluing takes one letter exactly onto the other. A face that is glued to itself is folded over a line, shown as a dashed line with an arrow across it. If the domain is approximate, any face whose pair wasn't found has no letter. The parts of an approximate domain that would change if more faces were found are bright pink. They are often tiny, so there is a border around them where they meet the sphere. Where the domain really does reach the sphere, it is left clear.
+- The parts of an approximate domain that would change if more faces were found are bright pink. They are often tiny, so there is a border around them where they meet the sphere. Where the domain really does reach the sphere, it is left clear.
+- 'Coloured' gives the faces of the domain that are glued together the same colour. They also have the same letter, placed so that the gluing takes one letter exactly onto the other. A face that is glued to itself is folded over a line, shown as a dashed line with an arrow across it. If the domain is approximate, any face whose pair wasn't found has no letter.
 
 - The 'Outside' and 'Inside' tabs change the view. Each has its own settings below it.
 
