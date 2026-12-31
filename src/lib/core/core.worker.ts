@@ -24,6 +24,15 @@ function run(core: Core, request: Request): Result {
     return { kind: 'action', action: request.action, matrices: request.matrices, path: new Float64Array(read(core.path_ptr(), 8 * core.path_len())) }
   }
 
+  if (request.kind === 'plot') {
+    const { entry, points } = request
+    const discrete = Uint8Array.from({ length: points.length / 2 }, (_, i) => {
+      new Float64Array(core.memory.buffer, core.input_ptr(), request.matrices.length).set(points.subarray(2 * i, 2 * i + 2), 2 * entry)
+      return +!!core.is_discrete(count)
+    })
+    return { kind: 'plot', discrete }
+  }
+
   if (request.kind !== 'domain') {
     let moved = 0
     if (request.kind === 'tree') core.build_tree(count, request.depth, request.minSize, request.maxVertices)
@@ -75,6 +84,7 @@ function run(core: Core, request: Request): Result {
 
 function buffers(result: Result): ArrayBuffer[] {
   if (result.kind === 'action') return [result.path.buffer as ArrayBuffer]
+  if (result.kind === 'plot') return [result.discrete.buffer as ArrayBuffer]
   if (result.kind !== 'domain') return [result.vertices, ...(result.edges ? [result.edges] : [])]
   return [result.steps, result.words, result.cancellations, result.grid, result.points, result.letters, result.outline, result.openings, result.cuts, result.faces, ...Object.values(result.inside ?? {})]
 }

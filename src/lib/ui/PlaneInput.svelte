@@ -7,13 +7,16 @@
   import { useShiftKey } from '../utils/useShiftKey.svelte'
   import { echoGuard } from '../utils/echoGuard.svelte'
   import { accumulator } from '../utils/accumulator.svelte'
+  import { RANGE, type Plot } from '../plot.svelte'
 
   type Props = {
     value?: Complex
     onchange?: (c: Complex) => void
+    // Shades where this isn't discrete.
+    plot?: Plot
   }
 
-  let { value, onchange }: Props = $props()
+  let { value, onchange, plot }: Props = $props()
 
   let width: number = $state(0)
   let height: number = $state(0)
@@ -45,12 +48,12 @@
     },
   })
 
-  // World coordinates span [-RANGE, RANGE] in both axes.
-  const RANGE = 3
   // Exponential decay constant for pos -> target interpolation (ms).
   const DECAY_MS = 90
   // Distance the cursor can stray from the locked axis before unlock.
   const SNAP_LOCK_RANGE = 0.3
+  // How opaque the shading of the plot is, out of 255.
+  const SHADE = 60
 
   function worldToScreen(c: Complex, width: number, height: number) {
     return {
@@ -84,14 +87,36 @@
   })
 
   $effect(() => {
-    draw(canvas, width, height, pos, getTheme())
+    draw(canvas, width, height, pos, getTheme(), shading)
   })
 
-  function draw(canvas: HTMLCanvasElement, width: number, height: number, pos: Complex, theme: Theme) {
+  // The plot as a picture, with a pixel for each of its points.
+  const shading = $derived.by(() => {
+    if (!plot) return undefined
+    const { row, discrete } = plot
+    const picture = new OffscreenCanvas(row, row)
+    const ctx = picture.getContext('2d')
+    if (!ctx) return undefined
+    const image = ctx.createImageData(row, row)
+    ctx.fillStyle = getTheme().ui.textColor
+    ctx.fillRect(0, 0, 1, 1)
+    const color = ctx.getImageData(0, 0, 1, 1).data
+    discrete.forEach((is, i) => image.data.set([color[0], color[1], color[2], is ? 0 : SHADE], 4 * i))
+    ctx.putImageData(image, 0, 0)
+    return picture
+  })
+
+  function draw(canvas: HTMLCanvasElement, width: number, height: number, pos: Complex, theme: Theme, shading: OffscreenCanvas | undefined) {
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
     ctx.clearRect(0, 0, width, height)
+
+    if (shading) {
+      // The points are in the middles of its pixels, and the outer ones are on the edges here.
+      const [w, h] = [width, height].map(n => n / (shading.width - 1))
+      ctx.drawImage(shading, -w / 2, -h / 2, width + w, height + h)
+    }
 
     // Draw axes
     const origin = worldToScreen(complex(0, 0), width, height)

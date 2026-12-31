@@ -6,10 +6,12 @@
 <script lang="ts">
   type MatrixInputProps = {
     value: CMat
+    // The entry that is selected, if any.
+    selected?: number
     onfocus?: (index: number) => void
     onkeydown?: (index: number, e: KeyboardEvent) => void
   }
-  let { value = $bindable(), onfocus, onkeydown }: MatrixInputProps = $props()
+  let { value = $bindable(), selected, onfocus, onkeydown }: MatrixInputProps = $props()
 </script>
 
 <div class="matrix-input-container">
@@ -18,6 +20,7 @@
     {#each [0, 1, 2, 3] as i}
       <ComplexInput
         bind:value={value[i]}
+        class={{ selected: selected === i }}
         onfocus={() => onfocus?.(i)}
         onkeydown={e => onkeydown?.(i, e)}
       />
@@ -49,7 +52,7 @@
         text-align: center;
       }
 
-    input:focus {
+    input:focus, input.selected {
       border-color: var(--ui-focusBorder);
     }
   }

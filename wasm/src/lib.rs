@@ -257,6 +257,16 @@ pub extern "C" fn build_path(count: usize, action: usize) {
     })
 }
 
+/// Whether a Dirichlet domain is found for the group. This is quicker than `build_domain`. Singular matrices are
+/// left out.
+#[no_mangle]
+pub extern "C" fn is_discrete(count: usize) -> bool {
+    with(|s| {
+        let input: Vec<M> = matrices(s, count).into_iter().filter(|m| m.normalized().is_some()).collect();
+        Domain::finishes(&input)
+    })
+}
+
 /// The parts are in the order of `inside_part`. The size is in bytes.
 #[no_mangle]
 pub extern "C" fn inside_ptr(part: usize) -> *const u8 {

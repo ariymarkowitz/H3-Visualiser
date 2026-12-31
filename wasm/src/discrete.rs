@@ -36,8 +36,11 @@ const MAX_COSH: f64 = 1e7;
 /// Rotations of higher order than this are taken to have infinite order.
 const MAX_ORDER: usize = 1000;
 /// The longest words to try as A and as B.
-const LONG: usize = 7;
+pub const LONG: usize = 7;
 const SHORT: usize = 3;
+/// The longest to try as A if there is no need for a proof, but only to skip looking for a domain when there
+/// clearly isn't one. Trying longer ones takes more time than it saves.
+pub const QUICK: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Proof {
@@ -206,10 +209,10 @@ pub fn find_proof(gens: &[Approx], elements: &[Approx]) -> Option<Proof> {
     elements.iter().any(|a| short.iter().any(|b| breaks_jorgensen(a, b))).then_some(Proof::Jorgensen)
 }
 
-/// Looks for a proof using words in the generators.
-pub fn find_proof_in_words(gens: &[Approx]) -> Option<Proof> {
+/// Looks for a proof using words in the generators up to this long.
+pub fn find_proof_in_words(gens: &[Approx], longest: usize) -> Option<Proof> {
     if gens.iter().any(|a| gens.iter().any(|b| scales_or_turns_translations(a, b))) {
         return Some(Proof::FixedPoint);
     }
-    find_proof(gens, &words(gens, LONG))
+    find_proof(gens, &words(gens, longest))
 }

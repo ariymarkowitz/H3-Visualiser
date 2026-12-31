@@ -1,6 +1,6 @@
 //! Checks on the app's example groups, whose limit sets are known.
 
-use h3_core::{actions::{run, Action}, discrete::{find_proof_in_words, product, Proof}, domain::*, guess::{degenerate_ends, has_degenerate_end, Guess}, hyperboloid::{lorentz, space, unit_vector}, inside::{nearest_arc, Inside}, math::*, tree::Tree, walk::{limits, Limits}};
+use h3_core::{actions::{run, Action}, discrete::{find_proof_in_words, product, Proof, LONG}, domain::*, guess::{degenerate_ends, has_degenerate_end, Guess}, hyperboloid::{lorentz, space, unit_vector}, inside::{nearest_arc, Inside}, math::*, tree::Tree, walk::{limits, Limits}};
 use std::{f64::consts::PI, time::Instant};
 
 fn m(e: [(f64, f64); 4]) -> M {
@@ -549,12 +549,12 @@ fn proofs_of_indiscreteness_are_sound() {
     ];
     let mut seed = 88172645463325252;
     for (name, g) in discrete {
-        assert_eq!(find_proof_in_words(&with_inverses(&g)), None, "{name}");
+        assert_eq!(find_proof_in_words(&with_inverses(&g), LONG), None, "{name}");
         // Changing coordinates changes the rounding errors.
         for _ in 0..5 {
             let t = M([0; 4].map(|_| c(random(&mut seed), random(&mut seed)))).normalized().unwrap();
             let h = g.map(|m| t.mul(&m.normalized().unwrap()).mul(&t.inv()));
-            assert_eq!(find_proof_in_words(&with_inverses(&h)), None, "{name}, moved");
+            assert_eq!(find_proof_in_words(&with_inverses(&h), LONG), None, "{name}, moved");
         }
     }
     assert_eq!(Domain::build(&rotations(1.0 / PI)).proof, Some(Proof::Rotation));
@@ -567,7 +567,7 @@ fn proofs_of_indiscreteness_are_sound() {
         let start = Instant::now();
         let d = Domain::build(&g);
         worst = worst.max(start.elapsed().as_secs_f64());
-        let proof = find_proof_in_words(&with_inverses(&g));
+        let proof = find_proof_in_words(&with_inverses(&g), LONG);
         assert!(!(d.complete && proof.is_some()), "{g:?}");
         assert!(d.proof.is_none() || d.outline.is_empty());
         if d.complete { domains += 1 } else if d.proof.is_some() { proofs += 1 } else { neither += 1 }

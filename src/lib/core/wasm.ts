@@ -6,6 +6,7 @@ export type Core = { memory: WebAssembly.Memory } & {
   move_tree(count: number): number
   build_domain(count: number, inside: boolean): void
   build_path(count: number, action: number): void
+  is_discrete(count: number): number
   inside_ptr(part: number): number
   inside_len(part: number): number
   camera_input(count: number): number

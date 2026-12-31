@@ -36,7 +36,17 @@ export type ActionRequest = {
   matrices: Float64Array
 }
 
-export type Request = TreeRequest | MoveRequest | DomainRequest | ActionRequest
+// Finds which values of one entry give a discrete group.
+export type PlotRequest = {
+  kind: 'plot'
+  matrices: Float64Array
+  // The number of the entry, counting through both matrices.
+  entry: number
+  // The values to try, as pairs of real and imaginary parts.
+  points: Float64Array
+}
+
+export type Request = TreeRequest | MoveRequest | DomainRequest | ActionRequest | PlotRequest
 
 // The buffers hold GPU data; see wasm/src/tree.rs and wasm/src/domain.rs.
 export interface TreeResult {
@@ -68,7 +78,13 @@ export interface ActionResult {
   path: Float64Array
 }
 
-export type Result = TreeResult | MoveResult | DomainResult | ActionResult
+export interface PlotResult {
+  kind: 'plot'
+  // 1 for each value where a Dirichlet domain was found.
+  discrete: Uint8Array
+}
+
+export type Result = TreeResult | MoveResult | DomainResult | ActionResult | PlotResult
 
 // What is needed to draw the quotient from inside. The buffers hold GPU data, except for the last few; see
 // wasm/src/inside.rs.

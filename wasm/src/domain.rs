@@ -15,7 +15,7 @@
 
 use crate::classify::{classify, Class};
 use crate::faces::{faces, Face as GluedFace};
-use crate::discrete::{breaks_jorgensen, find_dense_translations, find_proof, find_proof_in_words, product, seems_to_break_jorgensen, Proof};
+use crate::discrete::{breaks_jorgensen, find_dense_translations, find_proof, find_proof_in_words, product, seems_to_break_jorgensen, Proof, LONG, QUICK};
 use crate::guess::{guess, Guess};
 use crate::math::*;
 use crate::openings::{surfaces, Opening, Surfaces};
@@ -1103,6 +1103,7 @@ impl Domain {
 
     /// If not all of it is needed, it only has whether it is complete.
     fn search_for(input: &[M], all: bool) -> Domain {
+        let longest = if all { LONG } else { QUICK };
         let given: Vec<_> = symmetric_generators(input).iter().map(|g| (Approx::rounded(g.m), Word::letter(g.label as u8))).collect();
         let (gens, before) = shorten(&given);
         // If the entries are huge, the determinant is only rounding error, and the
@@ -1124,7 +1125,7 @@ impl Domain {
         };
         if input.iter().all(has_det) {
             let given: Vec<Approx> = given.iter().map(|g| g.0).collect();
-            let proof = find_dense_translations(&given).or_else(|| find_proof_in_words(&before?));
+            let proof = find_dense_translations(&given).or_else(|| find_proof_in_words(&before?, longest));
             if let Some(proof) = proof {
                 return not_discrete(proof);
             }
@@ -1137,7 +1138,7 @@ impl Domain {
         let imprecise = !within(MAX_ERROR);
         // If there is a proof already, there is no domain to look for.
         let plain: Vec<Approx> = gens.iter().map(|g| g.0).collect();
-        let proof = if imprecise { None } else { find_proof_in_words(&plain) };
+        let proof = if imprecise { None } else { find_proof_in_words(&plain, longest) };
         if !all && (imprecise || proof.is_some()) {
             return Domain::default();
         }

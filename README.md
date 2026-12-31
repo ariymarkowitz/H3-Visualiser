@@ -22,6 +22,10 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
 - The 2D number input allows for choosing a complex number for a selected entry. To use it, click on the matrix entry you wish to change and then click or drag inside the 2D input box. When the shift key is held, the input snaps to the real or imaginary line passing through the original input value.
 
+- The 'Entry actions' menu has actions for the selected matrix entry, which has a blue outline.
+    - 'Plot where it isn't discrete' shades the values in the 2D number input that don't seem to give a discrete group, if the other entries stay the same. It takes a few seconds, starting with a rough version. It shades wherever no (finished) Dirichlet domain is found, so it includes some discrete groups: geometrically infinite ones, and those on their own among groups that aren't discrete, such as the figure-eight knot group. The plot is hidden if another entry changes.
+    - 'Make determinant 1' does the same as pressing 'd'.
+
 - The 'Example' dropdown loads an example pair of generators. 'Figure-eight knot fibre' and 'Singly degenerate group' are geometrically infinite, so they have only an approximate Dirichlet domain, and small parts of their limit sets are missing.
 
 - The 'Limit set colour' dropdown chooses how the limit set is coloured. 'By generator' colours each part by the first letter of the words leading to it, so the parts coloured for a generator g are where g maps the rest of the limit set (all but the part for its inverse). The next two letters shift the colour slightly, mixing roughly as paints do. If the group has relations, a point can have several such words, and one is chosen.

@@ -2,6 +2,7 @@
   import { untrack } from 'svelte'
   import { makedet1, mIsSingular, type CMat, type Complex } from './lib/math/math'
   import MatrixInput from './lib/ui/MatrixInput.svelte'
+  import MenuButton from './lib/ui/MenuButton.svelte'
   import PlaneInput from './lib/ui/PlaneInput.svelte'
   import StepperInput from './lib/ui/StepperInput.svelte'
   import { getTheme, setThemeByName, themes } from './style/themes/themes.svelte'
@@ -11,6 +12,7 @@
   import { examples, matchesExample } from './lib/examples'
   import { shareView, type View } from './lib/debug'
   import { useHistory, type Control } from './lib/history.svelte'
+  import { usePlot } from './lib/plot.svelte'
   import { useActions } from './lib/actions.svelte'
   import type { Action } from './lib/core/core'
 
@@ -125,6 +127,8 @@
     history.follow(path.map(gens => ({ matrices: all.map((m, i) => idx.includes(i) ? gens[idx.indexOf(i)] : m) })))
   })
   const running = $derived(actions.finding || history.running)
+  const plot = usePlot(() => isoFocus && { matrices, ...isoFocus })
+
   let actionList: { action: Action; name: string; enabled: boolean }[] = $derived([
     { action: 'pinch', name: 'Pinch tubes to cusps', enabled: !!status?.discrete },
     { action: 'drop', name: 'Drop to geometrically infinite', enabled: !!status?.discrete && gens.length === 2 },
@@ -172,6 +176,15 @@
     if (key === 'y' || e.shiftKey) redo()
     else undo()
   }
+
+  const entryActions = $derived.by(() => {
+    if (!isoFocus) return []
+    const { id, elt } = isoFocus
+    return [
+      plot.on ? { name: 'Hide plot', act: plot.hide } : { name: 'Plot where it isn’t discrete', act: plot.start },
+      { name: 'Make determinant 1', act: () => matrixMakeDeterminantOne(id, elt) },
+    ]
+  })
 
   let exampleName = $derived(examples.find(ex => matchesExample(ex, matrices))?.name ?? '')
 
@@ -270,6 +283,7 @@
       <label for="isometry{i+1}">Isometry {i + 1}</label>
       <MatrixInput
         bind:value={matrices[i]}
+        selected={isoFocus?.id === i ? isoFocus.elt : undefined}
         onfocus={elt => isoFocus = { id: i, elt }}
         onkeydown={(elt, e) => {
           if (e.key === 'd') {
@@ -281,7 +295,10 @@
     {/each}
     <div class="sidebar-row">
       <div class="row-center">
-        <PlaneInput value={focusedComplex} onchange={setFocusedComplex} />
+        <div class="entry-actions">
+          <MenuButton label="Entry actions" items={entryActions} disabled={!isoFocus || running} title={isoFocus ? undefined : 'Select a matrix entry first'} />
+        </div>
+        <PlaneInput value={focusedComplex} onchange={setFocusedComplex} plot={plot.shown} />
       </div>
     </div>
     <div class="sidebar-row">
@@ -457,6 +474,11 @@ main {
     display: flex;
     flex-direction: column;
     align-items: center;
+    gap: var(--item-gap);
+  }
+
+  .entry-actions {
+    width: var(--plane-size);
   }
 
   .field {
