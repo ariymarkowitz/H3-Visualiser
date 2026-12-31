@@ -85,6 +85,16 @@ export class OrbitCamera {
     this.#velocity = { x: 0, y: 0 }
   }
 
+  // Whether it is following a pointer.
+  get busy(): boolean {
+    return this.#pointers.size > 0
+  }
+
+  // Follows a pointer that is already down.
+  take(pointer: number, at: Point) {
+    this.#pointers.set(pointer, at)
+  }
+
   dispose() {
     this.#abort.abort()
   }

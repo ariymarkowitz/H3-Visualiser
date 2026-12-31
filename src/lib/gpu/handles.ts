@@ -13,6 +13,8 @@ interface Handle {
 
 interface Drag {
   pointer: number
+  // Where it is now, on the page.
+  at: Point
   handle: Handle
   // What it was at the start.
   gens: CMat[]
@@ -179,7 +181,9 @@ export class Handles {
   }
 
   #down = (e: PointerEvent) => {
-    if (this.#drag || e.button !== 0) return
+    if (this.#drag) return this.#giveUp(this.#drag)
+    // The same if the first one is already turning the ball.
+    if (e.button !== 0 || this.#camera.busy) return
     const start = this.#at(e)
     const handle = this.#pick(start, e.pointerType === 'touch')
     if (!handle) return
@@ -193,9 +197,17 @@ export class Handles {
     // The near side of the edge follows the pointer.
     const turn = vcross(vertex, vrmul(forward, -1))
     const way = Math.sign(vdot(turn, vadd(vrmul(right, across.x), vrmul(up, -across.y)))) || 1
-    this.#drag = { pointer: e.pointerId, handle, gens: this.#gens, start, m, vertex, across, way }
+    this.#drag = { pointer: e.pointerId, at: { x: e.clientX, y: e.clientY }, handle, gens: this.#gens, start, m, vertex, across, way }
     this.#hold(handle)
     if (handle.part === 'vertex') this.#element.style.cursor = 'grabbing'
+  }
+
+  // With a second finger it is a pinch, so the first one belongs to the camera as well.
+  #giveUp(drag: Drag) {
+    this.#drag = undefined
+    if (drag.last) this.onchange?.(drag.gens)
+    this.#camera.take(drag.pointer, drag.at)
+    this.#hold(undefined)
   }
 
   #move = (e: PointerEvent) => {
@@ -207,6 +219,7 @@ export class Handles {
     }
     if (e.pointerId !== drag.pointer) return
     e.stopImmediatePropagation()
+    drag.at = { x: e.clientX, y: e.clientY }
     const { handle, start } = drag
     if (!drag.last && gap(start, now) < LEAST_MOVE) return
     const m = mmul(handle.part === 'vertex' ? this.#shift(drag, now) : this.#roll(drag, now), drag.m)

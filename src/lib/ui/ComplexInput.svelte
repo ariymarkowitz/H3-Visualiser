@@ -68,4 +68,5 @@
   })
 </script>
 
-<input type='text' bind:value={input.text} oninput={input.validate} {...rest} />
+<!-- Phones would start it with a capital 'I'. -->
+<input type='text' autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" bind:value={input.text} oninput={input.validate} {...rest} />

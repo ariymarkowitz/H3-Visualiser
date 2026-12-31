@@ -180,7 +180,7 @@
 </script>
 
 <div class="plane-input">
-  <canvas bind:this={canvas} onmousedown={drag.start}></canvas>
+  <canvas bind:this={canvas} onpointerdown={drag.start}></canvas>
   {#if message}
     <div class="message" role="status">{message}</div>
   {/if}

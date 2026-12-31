@@ -32,7 +32,7 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
     - Dragging a vertex next to the middle moves it parallel to the screen, so turn the ball to move it another way. The vertex for the inverse stays in the same direction, and at the same distance as the one that is dragged.
     - Dragging the edge to one of those vertices sideways rolls it, along with everything past it. The vertices next to the middle stay where they are.
 
-  Together these can reach any isometry, except for those that fix the middle. Dragging anywhere else rotates the ball.
+  Together these can reach any isometry, except for those that fix the middle. Dragging anywhere else rotates the ball. Putting a second finger down on a touch screen puts the matrices back, and pinches instead.
 
 - The red edges correspond to isometry 1, and the blue edges correspond to isometry 2. The darker shade (lighter shade in dark mode) indicates that the directed edge pointing away from the origin corresponds to the inverse of the corresponding generator.
 
