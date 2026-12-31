@@ -4,17 +4,15 @@
 
 https://ariymarkowitz.github.io/H3-Visualiser/
 
-This is a visualiser of 2-generated subgroups of [SL(2, ℂ)](https://en.wikipedia.org/wiki/Special_linear_group) in [hyperbolic 3-space](https://en.wikipedia.org/wiki/Hyperbolic_space). Now with more features than ever!
+This is a visualiser of 2-generated subgroups of [$SL_2(\mathbb{C})$](https://en.wikipedia.org/wiki/Special_linear_group) in [hyperbolic 3-space](https://en.wikipedia.org/wiki/Hyperbolic_space). Now with more features than ever!
 
-This app requires a browser with [WebGPU](https://en.wikipedia.org/wiki/WebGPU) support.
+This app requires a browser with WebGPU support. It no longer runs very well on a phone. I might try to make it work better on mobile in the future.
 
 ## About
 
 Like rotations and translations in Euclidean space, hyperbolic space has its own set of actions that move points around while preserving distances. In three dimensions, these actions ([isometries](https://en.wikipedia.org/wiki/Isometry)) can be represented by 2x2 complex matrices.
 
 This visualiser is for looking at a group of isometries [generated](https://en.wikipedia.org/wiki/Generating_set_of_a_group) by a pair of matrices. It shows vertex [orbits](https://en.wikipedia.org/wiki/Group_action#Orbits_and_stabilizers), edge loops, the [fundamental domain](https://en.wikipedia.org/wiki/Fundamental_domain), and other properties, as well as showing the inside of the quotient space.
-
-It doesn't run very well on a phone anymore. I might try to make it work better in the future.
 
 ### Orbit map
 
@@ -116,7 +114,7 @@ This shows the group as seen in the Poincaré ball model.
 
 This shows a discrete group as it looks from the inside of the quotient space. You can drag to look around, fly with arrow keys, scroll/pinch, or WASD/QE, and reset the position with R.
 
-The space is rendered with true [geodesics](https://en.wikipedia.org/wiki/Geodesic), which means light follows straight lines. Equivalently you are always at the centre of a Poincaré ball.
+The space is rendered with true [geodesics](https://en.wikipedia.org/wiki/Geodesic), which means light follows straight lines. Equivalently it is what you see at the centre of a Poincaré ball.
 As in the outside view, the orbits of the origin and the corresponding edges in the Cayley graph are visible.
 
 Each connected component of the boundary is visible as a different coloured sky. Edges of the Dirichlet domain in the space are black lines, while edges at infinity are grey lines painted on the sky. The faces have a coloured border inside the corresponding edges, and they are slightly tinted in their colour. The pink region is a wall that can't be passed through in geometrically infinite groups, where the full domain cannot be constructed. Gold rods show rotation axes.
