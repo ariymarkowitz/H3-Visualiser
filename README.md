@@ -1,10 +1,10 @@
 # H3 Visualiser 2.0
 
-<img src="images/screenshot.png" width="798px">
+<img src="images/screenshot.png" width="49%" alt="The graph and limit set of a group, from outside"> <img src="images/inside.png" width="49%" alt="The same group, from inside its quotient space">
 
 https://ariymarkowitz.github.io/H3-Visualiser/
 
-This is a visualiser of 2-generated subgroups of [$SL_2(\mathbb{C})$](https://en.wikipedia.org/wiki/Special_linear_group) in [hyperbolic 3-space](https://en.wikipedia.org/wiki/Hyperbolic_space). Now with more features than ever!
+This is a web-based visualiser of 2-generated subgroups of [$SL_2(\mathbb{C})$](https://en.wikipedia.org/wiki/Special_linear_group) in [hyperbolic 3-space](https://en.wikipedia.org/wiki/Hyperbolic_space). Now with more features than ever!
 
 This app requires a browser with WebGPU support. It no longer runs very well on a phone. I might try to make it work better on mobile in the future.
 
