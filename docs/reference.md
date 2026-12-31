@@ -10,8 +10,6 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
 ## Using it
 
-- The 'Depth' input controls the maximum depth of the graph (the length of the largest path from the origin). Each group element is only drawn once, so a group with lots of relations should render fine at high depth. The graph stops growing at 600,000 vertices.
-
 - The matrix inputs 'Isometry 1' and 'Isometry 2' control the generators of the group. Each entry can be an integer, decimal, imaginary, or complex number (eg. '-1.29', '1 - 1.4i').
 
 - Pressing 'd' in a matrix entry will set it to a value that makes the determinant 1, if possible.
@@ -86,13 +84,14 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
     - Drag to look around. Scroll, pinch, or use WASD or the arrow keys to move, and E and Q to go up and down. R goes back to the start.
     - It needs a Dirichlet domain. If there is only an approximate one, the unfinished parts are behind a pink wall that the camera can't go through, with 'Under construction' signs on it. If the group isn't discrete, it has no quotient to show.
 
-Note: The rendering is optimised by truncating paths with edges that become sufficiently short in euclidean space. In some cases, this can cause large branches to get cut off if the distance to the origin oscillates significantly along a path. This does not affect the limit set.
+The graph has every edge that is at least 0.0025 times as long as the ball is wide, up to about 600,000 vertices. If there are more, it has those closest to the middle, and it says 'limit reached'. This is only certain if there is a finished Dirichlet domain and no rotation in the group fixes the origin, but it is nearly always so for other discrete groups too. If the group isn't discrete, there is no end of edges near the middle, so it has words of up to 10 letters instead, without most of those past short edges. None of this affects the limit set.
 
 A browser with WebGPU is needed.
 
 ## How it works
 
 - `wasm/` is a Rust library, compiled to WebAssembly and run in web workers. It finds the vertices and edges of the graph, and a Dirichlet domain for the group. While the matrices change, a large graph is moved to fit them instead of being found again each time, and the new one is found in the background.
+- A path of words in the generators can go far out and come back, so `wasm/src/tree.rs` doesn't follow those to find the graph. It moves by the elements that glue the faces of the Dirichlet domain, as every vertex can be reached by some of those that only go outwards. So it can stop at a distance. It starts before the domain is known, with the elements that move the origin least, which a short search finds. These nearly always reach everything. The domain's elements are added once they are known. A long edge can pass near the middle with both ends far away, so edges are found from the copies of the domain that they go through.
 - To pinch the quotient, `wasm/src/pinch.rs` tries sets of its shortest loops. For each it finds a path of matrices where the lengths of those loops go to 0, moving the entries as little as possible. It uses the first set for which the group still has a domain on the way, and has that many more cusps at the end.
 - There is no nearest geometrically infinite group, as they get as close as anything to the groups with new cusps, which are the tips of spikes in the edge. But almost every direction leads to one, as only countably many points of the edge have a new cusp in a family with one complex number to choose, and they are just as rare in larger ones. So `wasm/src/drop.rs` goes in many directions at once, and stops at the first edge that isn't very close to a new cusp. It ends between the last group that has a finished Dirichlet domain and the first that is proven not to be discrete, which are usually about a ten-millionth apart. No computer can tell if a group with rounded entries is exactly on the edge.
 - 'Plot where it isn't discrete' tests a grid of values in several workers, and then only what is next to a change on finer ones (`src/lib/plot.svelte.ts`). 'Move to boundary' goes through the edges of the grid, from the closest, with `land` in `wasm/src/drop.rs`, which works like the above but in only one direction. Edges next to a new cusp are only used if there is nothing else.
@@ -136,7 +135,6 @@ A browser with WebGPU is needed.
 
 | Parameter | |
 | --- | --- |
-| `d` | Depth, from 1 to 20 |
 | `a`, `b` | The matrices, each as 8 numbers separated by spaces: the real and imaginary parts of each entry, by rows |
 | `showa`, `showb` | `1` to show the edges of that isometry, or `0` |
 | `color` | Limit set colour: `generator` or `plain` |

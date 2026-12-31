@@ -3,7 +3,7 @@ import wasmUrl from './h3_core.wasm?url'
 // The results that part_ptr and part_len are for, in order. Matches `part` in wasm/src/lib.rs.
 const PARTS = {
   tree: ['vertices', 'edges', 'generators'],
-  domain: ['steps', 'words', 'cancellations', 'grid', 'points', 'letters', 'outline', 'openings', 'cuts', 'faces', 'class', 'base'],
+  domain: ['steps', 'words', 'cancellations', 'grid', 'points', 'letters', 'outline', 'openings', 'cuts', 'faces', 'class', 'base', 'faceWords'],
   inside: ['frames', 'pieces', 'neighbors', 'exits', 'steps', 'nearby', 'sky', 'ruler', 'signs', 'walls', 'scene', 'other'],
   path: ['path'],
   camera: ['frame', 'exits', 'steps', 'ranges', 'lists'],
@@ -13,7 +13,8 @@ export type Parts<G extends Group, T> = Record<typeof PARTS[G][number], T>
 
 // The exports of wasm/src/lib.rs.
 export type Core = { memory: WebAssembly.Memory } & {
-  build_tree(count: number, depth: number, minSize: number, maxVertices: number): void
+  faces_input(length: number): number
+  build_tree(count: number, discrete: boolean, minSize: number, maxVertices: number): void
   move_tree(count: number): number
   build_domain(count: number, inside: boolean): void
   build_path(count: number, action: number): void

@@ -1043,7 +1043,7 @@ fn gasket_and_schottky_match_orbit() {
     for (name, g) in [("gasket", gasket()), ("schottky", schottky()), ("quasifuchsian", grandma(c(1.87, 0.1), c(1.87, -0.1)))] {
         let d = Domain::build(&g);
         let mut tree = Tree::default();
-        tree.build(&g, 40, 0.0015, 3_000_000);
+        tree.build_by_words(&g, 40, 0.0015, 3_000_000);
         // Images of a limit point under every element found.
         let cloud: Vec<V3> = tree.elements().map(|e| to_sphere(unit(e.apply(g[1].limit_points()[0])))).collect();
         let mut missed = 0;
@@ -1189,20 +1189,148 @@ fn openings_are_finished() {
 fn tree_counts() {
     let mut t = Tree::default();
     // A free group has 4·3^(d-1) elements at distance d.
-    t.build(&schottky(), 7, 0.0, usize::MAX);
+    t.build_by_words(&schottky(), 7, 0.0, usize::MAX);
     assert_eq!(t.gpu_vertices.len(), 1 + 2 * (3usize.pow(7) - 1));
     assert_eq!(t.gpu_edges.len(), t.gpu_vertices.len() - 1);
     // ℤ² has 4d elements at distance d.
-    t.build(&parabolic(), 20, 0.0, usize::MAX);
+    t.build_by_words(&parabolic(), 20, 0.0, usize::MAX);
     assert_eq!(t.gpu_vertices.len(), 1 + 2 * 20 * 21);
     for (name, g) in [("schottky", schottky()), ("sanov", sanov()), ("torus", torus()), ("gasket", gasket()), ("figure eight", figure_eight())] {
         for (depth, size) in [(10, 0.015), (14, 0.015), (14, 0.004), (20, 0.004)] {
-            t.build(&g, depth, size, 600_000);
+            t.build_by_words(&g, depth, size, 600_000);
             let start = Instant::now();
-            t.build(&g, depth, size, 600_000);
+            t.build_by_words(&g, depth, size, 600_000);
             println!("{name:14} depth {depth} size {size} vertices {:7} edges {:7} {:?}", t.gpu_vertices.len(), t.gpu_edges.len(), start.elapsed());
         }
     }
+}
+
+/// How long an edge is in the ball, by its start and end.
+fn size_in_ball(ends: [&M; 2]) -> f64 {
+    let [a, b] = ends.map(|m| {
+        let (t, v) = m.orbit_point();
+        scale(v, 1.0 / (t + 1.0))
+    });
+    let v = sub(a, b);
+    dot(v, v).sqrt()
+}
+
+/// The search finds every edge that is long enough, whichever generators a group has.
+#[test]
+fn no_branches_are_missed() {
+    let mut seed = 88172645463325252;
+    let groups = [
+        ("schottky", schottky()), ("sanov", sanov()), ("torus", torus()), ("gasket", gasket()), ("figure eight", figure_eight()),
+        ("modular", modular()), ("torsion cusp", torsion_and_cusp()), ("parabolic", parabolic()), ("order 5", rotations(1.0 / 5.0)),
+        ("quasifuchsian", grandma(c(1.87, 0.1), c(1.87, -0.1))), ("fibre", fibre()), ("golden", golden()),
+    ];
+    for (name, g) in groups {
+        let g = g.map(|m| m.normalized().unwrap());
+        let a5b = [g[0], (0..5).fold(g[1], |m, _| g[0].mul(&m))];
+        for (kind, g) in [("", g), ("a⁵b", a5b), ("scrambled", scramble(&g, 4, &mut seed))] {
+            let size = if name == "figure eight" { 0.02 } else { 0.005 };
+            let time = Instant::now();
+            let d = Domain::build(&g);
+            let found_domain = time.elapsed();
+            let faces: Vec<Vec<u8>> = d.face_words().map(|w| w.to_vec()).collect();
+            let mut tree = Tree::default();
+            let time = Instant::now();
+            tree.build(&g, &faces, size, 600_000);
+            let time = time.elapsed();
+            // The ends of each edge, going the way of the generator itself.
+            let edges = |t: &Tree| -> Vec<(u32, [M; 2])> {
+                let at: Vec<M> = t.elements().collect();
+                let ends = |&[v, w]: &[u32; 2]| (t.gens[(w >> 28) as usize].label, [at[v as usize], at[(w & 0x0fffffff) as usize]]);
+                t.edges().iter().map(ends).map(|(label, [a, b])| (label / 2, if label % 2 == 1 { [b, a] } else { [a, b] })).collect()
+            };
+            let key = |(k, ends): &(u32, [M; 2])| {
+                // The middle, as that doesn't depend on the way, with room for rounding.
+                let points = ends.map(|m| { let (t, v) = m.orbit_point(); scale(v, 1.0 / (t + 1.0)) });
+                (*k, [0, 1, 2].map(|i| ((points[0][i] + points[1][i]) * 1e5).round() as i64))
+            };
+            let mut have = std::collections::HashSet::new();
+            for e in edges(&tree) {
+                let (k, at) = key(&e);
+                for i in 0..27 {
+                    have.insert((k, [at[0] + i % 3 - 1, at[1] + i / 3 % 3 - 1, at[2] + i / 9 - 1]));
+                }
+            }
+            // Going a lot further by words finds branches that come back.
+            let mut words = Tree::default();
+            words.build_by_words(&g, 30, size / 20.0, 600_000);
+            let mut most: f64 = 0.0;
+            let (mut missed, mut all) = (0, 0);
+            for e in edges(&words) {
+                let long = size_in_ball([&e.1[0], &e.1[1]]);
+                if long > 1.001 * size {
+                    all += 1;
+                    if !have.contains(&key(&e)) {
+                        missed += 1;
+                        most = most.max(long);
+                    }
+                }
+            }
+            let mut guess = Tree::default();
+            guess.build(&g, &[], size, 600_000);
+            println!(
+                "tree {name:13} {kind:9} {:6} vertices {:6} edges, {time:9.1?}, domain {found_domain:9.1?} {:3} faces, without {:6} edges{} | by words {all:6}, missed {missed}, longest {most:.4}",
+                tree.gpu_vertices.len(), tree.edges().len(), faces.len(), guess.edges().len(), if tree.truncated { " (limit)" } else { "" },
+            );
+            assert!(missed == 0 || !d.complete, "{name} {kind}");
+        }
+    }
+}
+
+/// Without a domain, the search has to tell by itself whether to follow words. Otherwise a group that isn't
+/// discrete would be a clump of vertices in the middle.
+#[test]
+fn only_indiscrete_groups_follow_words() {
+    let by_words = |g: &[M; 2], most: usize| {
+        let time = Instant::now();
+        let mut tree = Tree::default();
+        tree.build(g, &[], 0.005, most);
+        let time = time.elapsed().as_secs_f64();
+        let mut words = Tree::default();
+        words.build_by_words(g, h3_core::tree::DEPTH, 0.005, most);
+        (tree.edges() == words.edges(), tree.edges().len(), tree.truncated, time)
+    };
+    let mut seed = 88172645463325252;
+    for (name, g) in [
+        ("schottky", schottky()), ("sanov", sanov()), ("gasket", gasket()), ("figure eight", figure_eight()), ("modular", modular()),
+        ("torsion cusp", torsion_and_cusp()), ("quasifuchsian", grandma(c(1.87, 0.1), c(1.87, -0.1))), ("fibre", fibre()), ("golden", golden()),
+    ] {
+        let g = g.map(|m| m.normalized().unwrap());
+        let a5b = [g[0], (0..5).fold(g[1], |m, _| g[0].mul(&m))];
+        for (kind, g) in [("", g), ("a⁵b", a5b), ("scrambled", scramble(&g, 6, &mut seed))] {
+            let [first, whole] = [100_000, 600_000].map(|most| by_words(&g, most));
+            println!("words? {name:13} {kind:9} first {first:?}, whole {whole:?}");
+            assert!(!whole.0, "{name} {kind}");
+            // If the first one gave up, it has to say that there is more to find.
+            assert!(!first.0 || first.2, "{name} {kind}");
+        }
+    }
+    // Riley's groups, inside the edge of the discrete ones.
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let (mut proved, mut missed, mut worst): (u32, u32, f64) = (0, 0, 0.0);
+    for _ in 0..150 {
+        let g = [m([r(1.), r(1.), r(0.), r(1.)]), m([r(1.), r(0.), (2.0 * random(), 1.5 * random()), r(1.)])];
+        if Domain::build(&g).proof.is_none() {
+            continue;
+        }
+        let (words, edges, truncated, time) = by_words(&g, 100_000);
+        proved += 1;
+        worst = worst.max(time);
+        if !words {
+            missed += 1;
+            println!("words? no for {:?}, {edges} edges, truncated {truncated}", g[1].0[2]);
+        }
+    }
+    println!("words? {proved} proved indiscrete, {missed} of them not noticed; slowest {:.0} ms", 1e3 * worst);
 }
 
 /// Moving a tree puts it where a new search does, except for what the search leaves out or adds.
@@ -1220,14 +1348,20 @@ fn moved_trees_match_new_ones() {
     ];
     for (name, before, after, keeps) in cases {
         let mut moved = Tree::default();
-        moved.build(&before, 16, 0.005, 600_000);
+        moved.build(&before, &[], 0.005, 600_000);
         let found = moved.gpu_edges.clone();
         let time = Instant::now();
-        assert!(moved.move_to(&after).is_some());
+        let fits = moved.move_to(&after).is_some();
         let time = time.elapsed();
+        println!("moved {name}: {fits}, {} of {} edges could break", moved.edges().len(), found.len());
+        // It says so if most of it has fallen apart.
+        assert!(fits || !keeps, "{name}");
+        if !fits {
+            continue;
+        }
         let mut new = Tree::default();
         let search = Instant::now();
-        new.build(&after, 16, 0.005, 600_000);
+        new.build(&after, &[], 0.005, 600_000);
         let search = search.elapsed();
         println!("moved {name:12} {:6} vertices, {:6} of {:6} edges fit, {time:?} against {search:?}", moved.gpu_vertices.len(), moved.edges().len(), found.len());
         assert_eq!(moved.edges().len() == found.len(), keeps, "{name}");
@@ -1267,7 +1401,7 @@ fn moved_trees_match_new_ones() {
     }
     // Different generators don't fit.
     let mut tree = Tree::default();
-    tree.build(&schottky(), 5, 0.0, 10_000);
+    tree.build_by_words(&schottky(), 5, 0.0, 10_000);
     assert_eq!(tree.move_to(&[schottky()[0], M::ID]), None);
     assert_eq!(tree.move_to(&[schottky()[0]]), None);
 }
@@ -1604,7 +1738,7 @@ fn moving_to_the_edge() {
 fn hidden_branches() {
     for (name, g) in [("schottky", schottky()), ("figure eight", figure_eight()), ("parabolic", parabolic()), ("modular", modular()), ("torsion cusp", torsion_and_cusp())] {
         let mut tree = Tree::default();
-        tree.build(&g, 12, 0.005, 600_000);
+        tree.build(&g, &[], 0.005, 600_000);
         let marks: Vec<u32> = tree.gpu_vertices.iter().map(|v| v[3] as u32).collect();
         assert!(marks.iter().all(|m| m & 8 != 0) && marks[0] == 15, "{name}");
         assert!(marks[1..].iter().all(|m| m & 4 == 0), "{name}");
@@ -1639,9 +1773,9 @@ fn graph_goes_on_past_short_edges() {
     let near = m([r(1.), r(0.03), r(0.), r(1.)]);
     for (name, g) in [("modular", modular()), ("near the identity", [near, schottky()[0]])] {
         let mut tree = Tree::default();
-        tree.build(&g, 8, 0.005, 600_000);
+        tree.build(&g, &[], 0.005, 600_000);
         let mut all = Tree::default();
-        all.build(&g, 8, 0.0, 600_000);
+        all.build_by_words(&g, 8, 0.0, 600_000);
         println!("short edges {name}: {} of {} vertices", tree.gpu_vertices.len(), all.gpu_vertices.len());
         assert!(tree.gpu_vertices.len() > 100, "{name}");
         // Whatever is left out is small.

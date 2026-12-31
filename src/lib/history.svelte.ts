@@ -4,7 +4,6 @@ import { useAnimationTimer } from './utils/useAnimationTimer.svelte'
 // The matrices, along with whatever else a change to them also set.
 interface Snapshot {
   matrices: CMat[]
-  depth?: number
   showIso?: boolean[]
 }
 

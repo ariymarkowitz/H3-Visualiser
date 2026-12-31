@@ -3,16 +3,11 @@ import { mId, packMatrix, unpackMatrix, type CMat } from './math/math'
 
 const KEYS = [{ m: 'a', show: 'showa' }, { m: 'b', show: 'showb' }] as const
 
-export const MIN_DEPTH = 1
-export const MAX_DEPTH = 20
-const DEFAULT_DEPTH = 10
-
 const COLORS: LimitSetColor[] = ['generator', 'plain']
 const VISIBILITIES: LimitSetVisibility[] = ['partial', 'full', 'none']
 const DOMAIN_STYLES: DomainStyle[] = ['none', 'plain', 'colored']
 
 export interface UrlState {
-  depth: number
   matrices: [CMat, CMat]
   // Whether to show the edges of each.
   showIso: boolean[]
@@ -42,10 +37,9 @@ function parseOption<T extends string>(raw: string | null, options: T[]): T {
 
 export function parseInitialState(): UrlState {
   const params = new URLSearchParams(window.location.search)
-  const d = Number(params.get('d'))
   const matrices: [CMat, CMat] = [mId(), mId()]
-  // serializeState always writes 'd', so without it both isometries start shown.
-  const hasState = params.has('d')
+  // serializeState always writes the matrices, so without them both isometries start shown.
+  const hasState = params.has('a')
   const showIso = [!hasState, !hasState]
   for (let i = 0; i < 2; i++) {
     const m = parseMatrixParam(params.get(KEYS[i].m))
@@ -56,7 +50,6 @@ export function parseInitialState(): UrlState {
   }
   const camera = parseNumbers(params.get('camera'), 7)
   return {
-    depth: Number.isInteger(d) && d >= MIN_DEPTH && d <= MAX_DEPTH ? d : DEFAULT_DEPTH,
     matrices,
     showIso,
     limitSetColor: parseOption(params.get('color'), COLORS),
@@ -70,7 +63,6 @@ export function parseInitialState(): UrlState {
 // This has the settings of the view that is open, but not those of the other one.
 export function serializeState(state: UrlState): string {
   const params = new URLSearchParams()
-  params.append('d', state.depth.toString())
   for (let i = 0; i < 2; i++) {
     params.append(KEYS[i].m, packMatrix(state.matrices[i]).join(' '))
     params.append(KEYS[i].show, state.showIso[i] ? '1' : '0')

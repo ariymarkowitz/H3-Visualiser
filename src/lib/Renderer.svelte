@@ -3,7 +3,6 @@
   import type { DomainStyle, LimitSetColor, LimitSetVisibility, RGB, Status } from './gpu/renderer'
 
   type RendererProps = {
-    depth: number
     gens: CMat[]
     // For each isometry in gens, the colors of it and its inverse.
     rawColors: string[][]
@@ -46,7 +45,7 @@
   import { type CMat } from './math/math'
   import { getTheme } from '../style/themes/themes.svelte'
 
-  let { depth, gens, rawColors, letterColors, shown, limitSetColor, limitSetVisibility, domainStyle, animateIso, inside = false, insideView, onmoved, onstatus, ongens, ondragged, children }: RendererProps = $props()
+  let { gens, rawColors, letterColors, shown, limitSetColor, limitSetVisibility, domainStyle, animateIso, inside = false, insideView, onmoved, onstatus, ongens, ondragged, children }: RendererProps = $props()
 
   let canvas: HTMLCanvasElement
   let renderer: Renderer | undefined = $state.raw()
@@ -58,7 +57,7 @@
     if (renderer) renderer.place = place
   }
 
-  $effect(() => renderer?.setGroup(gens, depth))
+  $effect(() => renderer?.setGroup(gens))
   $effect(() => renderer?.setInside(inside))
 
   $effect(() => {

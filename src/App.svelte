@@ -4,11 +4,10 @@
   import MatrixInput from './lib/ui/MatrixInput.svelte'
   import MenuButton from './lib/ui/MenuButton.svelte'
   import PlaneInput from './lib/ui/PlaneInput.svelte'
-  import StepperInput from './lib/ui/StepperInput.svelte'
   import { getTheme, setThemeByName, themes } from './style/themes/themes.svelte'
   import Renderer from './lib/Renderer.svelte'
   import type { DomainStyle, LimitSetColor, LimitSetVisibility, Status } from './lib/gpu/renderer'
-  import { MAX_DEPTH, MIN_DEPTH, parseInitialState, serializeState } from './lib/urlState'
+  import { parseInitialState, serializeState } from './lib/urlState'
   import { examples } from './lib/examples'
   import { shareView, type View } from './lib/debug'
   import { useHistory, type Control } from './lib/history.svelte'
@@ -20,7 +19,6 @@
   $effect(() => setThemeByName(themeInput))
 
   const initial = parseInitialState()
-  let depth: number = $state(initial.depth)
   let matrices: [CMat, CMat] = $state(initial.matrices)
   let showIso = $state(initial.showIso)
 
@@ -78,7 +76,7 @@
   let urlReferenceCopied = $derived(copiedUrlReference !== undefined && copiedUrlReference === getUrlReference())
 
   function getUrlReference() {
-    return serializeState({ depth, matrices, showIso, limitSetColor, limitSetVisibility, domainStyle, inside, insideView: picture?.getInsideView() })
+    return serializeState({ matrices, showIso, limitSetColor, limitSetVisibility, domainStyle, inside, insideView: picture?.getInsideView() })
   }
 
   function copyUrlReference() {
@@ -99,7 +97,6 @@
 
   const history = useHistory(() => matrices, to => {
     matrices = [to.matrices[0], to.matrices[1]]
-    depth = to.depth ?? depth
     showIso = to.showIso ? [...to.showIso] : showIso
   }, () => !!document.activeElement?.closest('.matrix-input'))
 
@@ -174,15 +171,14 @@
     ]
   })
 
-  // The depth can be different.
   let exampleName = $derived(examples.find(ex => allEqual(ex.matrices, matrices))?.name ?? '')
 
   function loadExample(name: string) {
     const ex = examples.find(ex => ex.name === name)
     if (!ex) return
     stopFinding()
-    const before = $state.snapshot({ matrices, depth, showIso })
-    history.change({ before, after: { matrices: structuredClone(ex.matrices), depth: ex.depth, showIso: [true, true] } })
+    const before = $state.snapshot({ matrices, showIso })
+    history.change({ before, after: { matrices: structuredClone(ex.matrices), showIso: [true, true] } })
   }
 
   function matrixMakeDeterminantOne(id: number, elt: number) {
@@ -197,11 +193,11 @@
   if (import.meta.env.DEV) {
     $effect(() => {
       const read = () => ({
-        settings: { matrices, showIso, depth, limitSetColor, limitSetVisibility, domainStyle, inside, theme: themeInput, animateIdx, status },
+        settings: { matrices, showIso, limitSetColor, limitSetVisibility, domainStyle, inside, theme: themeInput, animateIdx, status },
         place: picture!.getPlace(),
       })
       const load = (settings: View['settings']) => {
-        ({ matrices, showIso, depth, limitSetColor, limitSetVisibility, domainStyle, inside, theme: themeInput, animateIdx } = settings as ReturnType<typeof read>['settings'])
+        ({ matrices, showIso, limitSetColor, limitSetVisibility, domainStyle, inside, theme: themeInput, animateIdx } = settings as ReturnType<typeof read>['settings'])
       }
       return untrack(() => shareView(read, load, place => picture!.setPlace(place)))
     })
@@ -214,7 +210,7 @@
   <div class="render-container">
     <Renderer
       bind:this={picture}
-      {gens} {rawColors} {letterColors} {shown} {depth} {limitSetColor} {limitSetVisibility} {domainStyle} {animateIso} {inside}
+      {gens} {rawColors} {letterColors} {shown} {limitSetColor} {limitSetVisibility} {domainStyle} {animateIso} {inside}
       insideView={initial.insideView}
       onmoved={() => copiedUrlReference = undefined}
       onstatus={s => status = s}
@@ -314,10 +310,6 @@
       </div>
       <div class="view-options">
         <div class="view-tab" class:hidden={inside} id="view-outside" role="tabpanel" aria-labelledby="tab-outside">
-          <div class="sidebar-row">
-            <label for="depth">Depth</label>
-            <StepperInput id="depth" bind:value={depth} min={MIN_DEPTH} max={MAX_DEPTH} />
-          </div>
           <div class="sidebar-row">
             <label class="field">
               Limit set colour

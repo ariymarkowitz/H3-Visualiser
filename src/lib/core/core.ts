@@ -4,8 +4,11 @@ import type { Parts } from './wasm'
 export type TreeRequest = {
   kind: 'tree'
   matrices: Float64Array
-  depth: number
-  // Elements whose edges are all shorter than this in the ball are not expanded.
+  // What is known from the domain of this group, or of a similar one: whether the group is discrete, and the
+  // words of the faces.
+  discrete: boolean
+  faces: ArrayBuffer
+  // The shortest edges to look for, by their length in the ball.
   minSize: number
   maxVertices: number
 }
@@ -133,6 +136,8 @@ export interface DomainResult {
   cuts: ArrayBuffer
   // How the faces are glued together; see readFaces.
   faces: ArrayBuffer
+  // The words of what glues them, for finding the tree.
+  faceWords: ArrayBuffer
   // If it was asked for.
   inside: InsideResult | undefined
   base: number[]

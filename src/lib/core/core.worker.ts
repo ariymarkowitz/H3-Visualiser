@@ -32,9 +32,13 @@ function run(core: Core, request: Request): Result {
       return { kind, cusp: found === 1, value: found === 2 ? { re, im } : undefined }
     }
 
-    case 'tree':
-      core.build_tree(count, request.depth, request.minSize, request.maxVertices)
+    case 'tree': {
+      // Making room can replace the buffer, so that has to be done first.
+      const room = core.faces_input(request.faces.byteLength)
+      new Uint8Array(core.memory.buffer).set(new Uint8Array(request.faces), room)
+      core.build_tree(count, request.discrete, request.minSize, request.maxVertices)
       return { kind, ...tree(core), edges: edges(core) }
+    }
 
     case 'move': {
       const moved = core.move_tree(count)

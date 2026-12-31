@@ -69,6 +69,8 @@ const SAMPLES: usize = 300;
 /// the faces are of little use, so there are only a few.
 const MAX_ROUGH_FACES: usize = 20;
 const MAX_ROUGH_STEPS: usize = 32;
+/// The longest words of faces to use for finding the tree. Longer ones have too much rounding error.
+const MAX_FACE_WORD: usize = 1000;
 /// The most a sped-up step may move the origin (as cosh), to suit f32.
 const MAX_POWER_COSH: f64 = 1e5;
 
@@ -996,7 +998,7 @@ fn choose_points(fixed: Vec<Spinor>, keep: usize, active: &[Element], samples: u
 }
 
 /// The matrix taking the origin a distance d towards the unit vector n.
-fn translation(n: V3, d: f64) -> M {
+pub(crate) fn translation(n: V3, d: f64) -> M {
     // cosh(d/2) + sinh(d/2) n·σ, in the convention of `orbit_point`.
     let (ch, sh) = ((d / 2.0).cosh(), (d / 2.0).sinh());
     M([c(ch + sh * n[2], 0.0), c(sh * n[0], -sh * n[1]), c(sh * n[0], sh * n[1]), c(ch - sh * n[2], 0.0)])
@@ -1017,6 +1019,11 @@ impl Domain {
     /// How many of the openings are unfinished. They come first.
     pub fn unfinished(&self) -> usize {
         self.openings.iter().filter(|o| o.unfinished[0] > 0.0).count()
+    }
+
+    /// The words of the elements that glue the faces, by how far those move the base point.
+    pub fn face_words(&self) -> impl Iterator<Item = &[u8]> {
+        self.elements.iter().map(|(_, word)| word).filter(|word| word.len() <= MAX_FACE_WORD).map(|word| word.start())
     }
 
     pub(crate) fn search(input: &[M]) -> Domain {

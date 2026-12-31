@@ -35,14 +35,18 @@ use frames::{Rows, Scene};
 use inside::Inside;
 use math::{c, M};
 use std::cell::RefCell;
-use tree::Tree;
+use tree::{Tree, DEPTH};
 
 const MAX_INPUT: usize = 2;
+/// What each word ends with, in a list of them.
+const WORD_END: u8 = 255;
 
 #[derive(Default)]
 struct State {
     input: [f64; 8 * MAX_INPUT],
     tree: Tree,
+    /// The words of the faces to use for the next tree.
+    known_faces: Vec<u8>,
     /// [label, length] per generator.
     generators: Vec<[f32; 2]>,
     domain: Domain,
@@ -51,6 +55,8 @@ struct State {
     /// The normal, element and color of each face, then the number of its word, that of its pair or -1, and
     /// whether it is the first of the pair.
     faces: Vec<[f64; 18]>,
+    /// The words of its faces, for finding the tree.
+    face_words: Vec<u8>,
     /// Empty unless it was asked for.
     inside: Inside,
     camera: Camera,
@@ -97,6 +103,7 @@ fn part(s: &State, group: usize, i: usize) -> (*const u8, usize) {
             bytes(&s.faces),
             bytes(s.class.as_bytes()),
             bytes(&domain.base),
+            bytes(&s.face_words),
         ][i],
         2 => [
             bytes(&inside.frames),
@@ -169,11 +176,27 @@ pub extern "C" fn part_len(group: usize, i: usize) -> usize {
     with(|s| part(s, group, i).1)
 }
 
+/// Makes room for the words of the domain's faces, which build_tree uses. They are given as in `face_words`.
 #[no_mangle]
-pub extern "C" fn build_tree(count: usize, depth: u32, min_size: f64, max_vertices: usize) {
+pub extern "C" fn faces_input(len: usize) -> *mut u8 {
+    with(|s| {
+        s.known_faces.resize(len, 0);
+        s.known_faces.as_mut_ptr()
+    })
+}
+
+/// If the group isn't `discrete`, it only follows words. It can find that out itself too.
+#[no_mangle]
+pub extern "C" fn build_tree(count: usize, discrete: bool, min_size: f64, max_vertices: usize) {
     with(|s| {
         let input = matrices(s, count);
-        s.tree.build(&input, depth, min_size, max_vertices);
+        let known = |word: &&[u8]| !word.is_empty() && word.iter().all(|&x| (x as usize) < 2 * count);
+        let faces: Vec<Vec<u8>> = s.known_faces.split(|&x| x == WORD_END).filter(known).map(<[u8]>::to_vec).collect();
+        if discrete {
+            s.tree.build(&input, &faces, min_size, max_vertices);
+        } else {
+            s.tree.build_by_words(&input, DEPTH, min_size, max_vertices);
+        }
         s.list_generators();
     })
 }
@@ -212,6 +235,7 @@ pub extern "C" fn build_domain(count: usize, inside: bool) {
                 out
             };
             s.faces = s.domain.faces.iter().map(pack).collect();
+            s.face_words = s.domain.face_words().flat_map(|word| word.iter().copied().chain([WORD_END])).collect();
         }
         s.inside = if inside { Inside::build(&s.domain, &input) } else { Inside::default() };
     })
