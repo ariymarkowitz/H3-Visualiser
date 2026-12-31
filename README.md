@@ -6,7 +6,7 @@ https://ariymarkowitz.github.io/H3-Visualiser/
 
 This is a web-based visualiser of 2-generated subgroups of [$SL_2(\mathbb{C})$](https://en.wikipedia.org/wiki/Special_linear_group) in [hyperbolic 3-space](https://en.wikipedia.org/wiki/Hyperbolic_space). Now with more features than ever!
 
-This app requires a browser with WebGPU support (unfortunately that means no Android).
+This app requires a browser with WebGPU support (unfortunately that means no Firefox on Android).
 
 ## About
 
