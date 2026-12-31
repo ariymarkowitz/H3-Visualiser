@@ -10,6 +10,7 @@
   import { MAX_DEPTH, MIN_DEPTH, parseInitialState, serializeState } from './lib/urlState'
   import { examples, matchesExample } from './lib/examples'
   import { shareView, type View } from './lib/debug'
+  import { useHistory, type Control } from './lib/history.svelte'
   import { useActions } from './lib/actions.svelte'
   import type { Action } from './lib/core/core'
 
@@ -113,7 +114,17 @@
     activeIdx.forEach((i, k) => matrices[i] = next[k])
   }
 
-  const actions = useActions(() => gens, setGens)
+  const history = useHistory(() => matrices, to => {
+    matrices = [to.matrices[0], to.matrices[1]]
+    depth = to.depth ?? depth
+    showIso = to.showIso ? [...to.showIso] : showIso
+  }, () => !!document.activeElement?.closest('.matrix-input'))
+
+  const actions = useActions(() => gens, path => {
+    const [all, idx] = [$state.snapshot(matrices) as CMat[], activeIdx]
+    history.follow(path.map(gens => ({ matrices: all.map((m, i) => idx.includes(i) ? gens[idx.indexOf(i)] : m) })))
+  })
+  const running = $derived(actions.finding || history.running)
   let actionList: { action: Action; name: string; enabled: boolean }[] = $derived([
     { action: 'pinch', name: 'Pinch tubes to cusps', enabled: !!status?.discrete },
     { action: 'drop', name: 'Drop to geometrically infinite', enabled: !!status?.discrete && gens.length === 2 },
@@ -127,19 +138,57 @@
     actions.start(action)
   }
 
+  function undo() {
+    animateIdx = undefined
+    // If it is still finding a path, nothing has changed yet.
+    if (actions.finding) actions.stop()
+    else history.undo()
+  }
+
+  function redo() {
+    animateIdx = undefined
+    if (!actions.finding) history.redo()
+  }
+
+  function togglePlaying() {
+    animateIdx = undefined
+    history.toggle()
+  }
+
+  const controls: Record<Control, { label: string; icon: string }> = {
+    pause: { label: 'Pause', icon: 'M3 2h3v10h-3zM8 2h3v10h-3z' },
+    resume: { label: 'Resume', icon: 'M3 1.5l9 5.5l-9 5.5z' },
+    play: { label: 'Play', icon: 'M3 1.5l9 5.5l-9 5.5z' },
+    reverse: { label: 'Play in reverse', icon: 'M11 1.5l-9 5.5l9 5.5z' },
+  }
+  const control = $derived(controls[history.control ?? 'play'])
+
+  function undoKey(e: KeyboardEvent) {
+    // Text that is being typed in has its own.
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || (e.target instanceof HTMLInputElement && e.target.type !== 'checkbox')) return
+    const key = e.key.toLowerCase()
+    if (key !== 'z' && key !== 'y') return
+    e.preventDefault()
+    if (key === 'y' || e.shiftKey) redo()
+    else undo()
+  }
+
   let exampleName = $derived(examples.find(ex => matchesExample(ex, matrices))?.name ?? '')
 
   function loadExample(name: string) {
     const ex = examples.find(ex => ex.name === name)
     if (!ex) return
-    depth = ex.depth
-    matrices = structuredClone(ex.matrices)
-    showIso = [true, true]
+    actions.stop()
+    const before = $state.snapshot({ matrices, depth, showIso })
+    history.change({ before, after: { matrices: structuredClone(ex.matrices), depth: ex.depth, showIso: [true, true] } })
   }
 
   function matrixMakeDeterminantOne(id: number, elt: number) {
     const result = makedet1(matrices[id], elt)
-    if (result) matrices[id][elt] = result
+    if (!result) return
+    history.settle()
+    matrices[id][elt] = result
+    history.settle()
   }
 
   let picture: Renderer | undefined = $state()
@@ -157,6 +206,8 @@
   }
 </script>
 
+<svelte:window onkeydown={undoKey} />
+
 <main>
   <div class="render-container">
     <Renderer
@@ -166,7 +217,7 @@
       onmoved={() => copiedUrlReference = undefined}
       onstatus={s => status = s}
       ongens={setGens}
-      ondragged={actions.record}
+      ondragged={history.settle}
     >
       {#if status && gens.length > 0}
         <div class="status">
@@ -206,6 +257,13 @@
     </Renderer>
   </div>
   <div class="sidebar">
+    <div class="sidebar-row">
+      <button disabled={!actions.finding && !history.canUndo} onclick={undo}>Undo</button>
+      <button disabled={actions.finding || !history.canRedo} onclick={redo}>Redo</button>
+      <button class="control" disabled={actions.finding || !history.control} onclick={togglePlaying} aria-label={control.label} title={control.label}>
+        <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><path d={control.icon} /></svg>
+      </button>
+    </div>
     {#each [0, 1] as i}
       <div class="sidebar-row">
       <input type="checkbox" id="isometry{i+1}" name="isometry{i+1}" bind:checked={showIso[i]} />
@@ -238,19 +296,12 @@
     <div class="actions">
       <div class="sidebar-row">
         <label for="action">Action</label>
-        <select id="action" value="" disabled={actions.running} onchange={e => act(e.currentTarget)}>
+        <select id="action" value="" disabled={running} onchange={e => act(e.currentTarget)}>
           <option value="" disabled hidden>Choose an action</option>
           {#each actionList as { action, name, enabled } (action)}
             <option value={action} disabled={!enabled}>{name}</option>
           {/each}
         </select>
-        <button
-          class="undo"
-          disabled={!actions.running && !actions.canUndo}
-          onclick={() => { animateIdx = undefined; if (actions.running) actions.stop(); else actions.undo() }}
-        >
-          {actions.running ? 'Stop' : 'Undo'}
-        </button>
       </div>
       <div class="info" role="status">{actions.message ?? ''}</div>
     </div>
@@ -416,6 +467,20 @@ main {
   }
 }
 
+/* The same width whichever icon it has. */
+.control {
+  flex: none;
+  align-self: stretch;
+  width: 42px;
+  padding: 0;
+  display: grid;
+  place-content: center;
+
+  svg {
+    fill: currentColor;
+  }
+}
+
 /* There is always room for a line of text, so that nothing moves when there is some. */
 .actions {
   flex-shrink: 0;
@@ -427,11 +492,6 @@ main {
     text-align: center;
     opacity: 0.7;
   }
-}
-
-.undo {
-  flex: none;
-  width: 4.5em;
 }
 
 .view {

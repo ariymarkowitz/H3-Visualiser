@@ -29,7 +29,7 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 - The 'Limit set visibility' dropdown hides the limit set, or draws it partly or fully opaque. 'Partial', the default, lets the graph show through, which is useful when the limit set is the whole sphere and hides it.
 
 - The Poincare ball may be rotated by dragging the mouse, and scaled by scrolling. Scrolling in moves up to the surface of the ball, and the limit set stays sharp at any scale.
-- The matrices can also be changed by dragging the tree, where it meets the vertex in the middle. What can be dragged is highlighted, and 'Undo' takes it back.
+- The matrices can also be changed by dragging the tree, where it meets the vertex in the middle. What can be dragged is highlighted.
     - Dragging a vertex next to the middle moves it parallel to the screen, so turn the ball to move it another way. The vertex for the inverse stays in the same direction, and at the same distance as the one that is dragged.
     - Dragging the edge to one of those vertices sideways rolls it, along with everything past it. The vertices next to the middle stay where they are.
 
@@ -41,7 +41,9 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
 - The animation buttons will animate the transformation of the graph by either of the given matrices.
 
-- The 'Action' dropdown changes the matrices. 'Undo' goes back, one action at a time, until they are typed in or chosen from the examples.
+- 'Undo' and 'Redo' go back and forward through every change to the matrices. Outside of text inputs, so do Ctrl+Z and Ctrl+Shift+Z (or with Cmd). While an animation is running, 'Undo' goes back to before it. The button next to them pauses and resumes the animation. Once it has finished, the same button plays it in reverse, and then forwards again.
+
+- The 'Action' dropdown changes the matrices smoothly.
     - 'Pinch tubes to cusps' moves the matrices smoothly until as many loops as possible in the quotient have shrunk to nothing, so that the tubes around them become cusps. For example, a Schottky group has three disjoint loops to pinch, and a quasifuchsian punctured torus group has one on each side, besides the cusp it has already. It keeps any cusps and relations there are.
     - 'Drop to geometrically infinite' moves to the edge of the groups that can be reached without a new cusp, like going down to the boundary of the Riley slice. It takes a few seconds to find a way. It keeps any cusps and relations there are, so it can't be done if those don't leave anything to change, as when the volume is finite.
     - 'Simplify generators' multiplies the generators by each other as long as that makes them shorter. The group stays the same.
