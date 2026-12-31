@@ -31,10 +31,11 @@ pub mod word;
 use actions::Action;
 use discrete::Proof;
 use domain::Domain;
+use drop::{land, Crossing};
 use frames::{Rows, Scene};
 use guess::Guess;
 use inside::Inside;
-use math::M;
+use math::{c, M};
 use std::cell::RefCell;
 use tree::Tree;
 
@@ -264,6 +265,21 @@ pub extern "C" fn is_discrete(count: usize) -> bool {
     with(|s| {
         let input: Vec<M> = matrices(s, count).into_iter().filter(|m| m.normalized().is_some()).collect();
         Domain::finishes(&input)
+    })
+}
+
+/// Looks for a geometrically infinite group while changing an entry in a line, from one that gives a discrete group
+/// to one that doesn't. Returns 0 if there is nothing there, 1 if it is close to a new cusp, unless `any`, or 2 if
+/// it found one, and then the path is only the entry.
+#[no_mangle]
+pub extern "C" fn cross_edge(count: usize, entry: usize, re: f64, im: f64, any: bool) -> u32 {
+    with(|s| match land(&matrices(s, count), entry, c(re, im), any) {
+        Crossing::Nothing => 0,
+        Crossing::Cusp => 1,
+        Crossing::Infinite(z) => {
+            s.path = vec![z.re, z.im];
+            2
+        }
     })
 }
 

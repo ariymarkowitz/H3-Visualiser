@@ -14,9 +14,11 @@
     onchange?: (c: Complex) => void
     // Shades where this isn't discrete.
     plot?: Plot
+    // Shown on top.
+    message?: string
   }
 
-  let { value, onchange, plot }: Props = $props()
+  let { value, onchange, plot, message }: Props = $props()
 
   let width: number = $state(0)
   let height: number = $state(0)
@@ -186,10 +188,14 @@
 
 <div class="plane-input">
 <canvas class="plane-input-canvas" bind:this={canvas} onmousedown={drag.start}></canvas>
+{#if message}
+  <div class="message" role="status">{message}</div>
+{/if}
 </div>
 
 <style>
   .plane-input {
+    position: relative;
     width: var(--plane-size);
     height: var(--plane-size);
     border: 2px solid var(--ui-thickBorder);
@@ -199,5 +205,17 @@
     height: 100%;
     cursor: crosshair;
     touch-action: none;
+  }
+  .message {
+    position: absolute;
+    bottom: 6px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
+    background-color: color-mix(in srgb, var(--ui-background) 80%, transparent);
   }
 </style>

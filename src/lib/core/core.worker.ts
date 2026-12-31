@@ -33,6 +33,12 @@ function run(core: Core, request: Request): Result {
     return { kind: 'plot', discrete }
   }
 
+  if (request.kind === 'edge') {
+    const found = core.cross_edge(count, request.entry, request.to.re, request.to.im, request.any)
+    const [re, im] = new Float64Array(read(core.path_ptr(), 8 * core.path_len()))
+    return { kind: 'edge', cusp: found === 1, value: found === 2 ? { re, im } : undefined }
+  }
+
   if (request.kind !== 'domain') {
     let moved = 0
     if (request.kind === 'tree') core.build_tree(count, request.depth, request.minSize, request.maxVertices)
@@ -85,6 +91,7 @@ function run(core: Core, request: Request): Result {
 function buffers(result: Result): ArrayBuffer[] {
   if (result.kind === 'action') return [result.path.buffer as ArrayBuffer]
   if (result.kind === 'plot') return [result.discrete.buffer as ArrayBuffer]
+  if (result.kind === 'edge') return []
   if (result.kind !== 'domain') return [result.vertices, ...(result.edges ? [result.edges] : [])]
   return [result.steps, result.words, result.cancellations, result.grid, result.points, result.letters, result.outline, result.openings, result.cuts, result.faces, ...Object.values(result.inside ?? {})]
 }

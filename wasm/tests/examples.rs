@@ -1,6 +1,6 @@
 //! Checks on the app's example groups, whose limit sets are known.
 
-use h3_core::{actions::{run, Action}, discrete::{find_proof_in_words, product, Proof, LONG}, domain::*, guess::{degenerate_ends, has_degenerate_end, Guess}, hyperboloid::{lorentz, space, unit_vector}, inside::{nearest_arc, Inside}, math::*, tree::Tree, walk::{limits, Limits}};
+use h3_core::{actions::{run, Action}, discrete::{find_proof_in_words, product, Proof, LONG}, domain::*, drop::{land, Crossing}, guess::{degenerate_ends, has_degenerate_end, Guess}, hyperboloid::{lorentz, space, unit_vector}, inside::{nearest_arc, Inside}, math::*, tree::Tree, walk::{limits, Limits}};
 use std::{f64::consts::PI, time::Instant};
 
 fn m(e: [(f64, f64); 4]) -> M {
@@ -1548,6 +1548,62 @@ fn dropping() {
                 assert_eq!(!path.is_empty(), *works, "{name}");
                 assert!(end.is_none_or(|d| d.guess.is_some_and(|g| g.is_infinite())), "{name} doesn't look geometrically infinite");
                 assert!(missing <= 4, "{name} has no domain {missing} times");
+            });
+        }
+    });
+}
+
+/// Moves one entry to the edge of where the group is discrete, going through the edges of a grid from the closest.
+#[test]
+fn moving_to_the_edge() {
+    let riley = |z: C| [m([r(1.), r(1.), r(0.), r(1.)]), m([r(1.), r(0.), (z.re, z.im), r(1.)])];
+    let cases: Vec<(&str, [M; 2], usize, bool)> = vec![
+        ("figure eight", figure_eight(), 6, true),
+        ("riley", riley(c(2.5, 1.5)), 6, true),
+        ("riley, inside", riley(c(0.3, 0.4)), 6, true),
+        ("schottky", schottky(), 0, true),
+        ("schottky, b", schottky(), 5, true),
+        ("torus", torus(), 7, true),
+        ("sanov", sanov(), 1, true),
+        ("golden", golden(), 0, true),
+        // Loxodromic, whatever the entry is.
+        ("one", [m([(3., 2.), r(-14.), r(1.), (-3., 2.)]), M::ID], 0, false),
+    ];
+    const N: usize = 64;
+    std::thread::scope(|s| {
+        for (name, g, entry, works) in &cases {
+            s.spawn(move || {
+                let from = g[entry / 4].0[entry % 4];
+                let place = |i: usize| c(6.0 * (i % (N + 1)) as f64 / N as f64 - 3.0, 3.0 - 6.0 * (i / (N + 1)) as f64 / N as f64);
+                let with = |z: C| {
+                    let mut out = *g;
+                    out[entry / 4].0[entry % 4] = z;
+                    out
+                };
+                let grid: Vec<bool> = (0..(N + 1) * (N + 1)).map(|i| Domain::finishes(&with(place(i)))).collect();
+                let mut edges = vec![];
+                for i in 0..grid.len() {
+                    for (j, fits) in [(i + 1, i % (N + 1) < N), (i + N + 1, i / (N + 1) < N)] {
+                        if fits && grid[i] != grid[j] {
+                            let distance = ((place(i) + place(j)).scale(0.5) - from).norm_sq().sqrt();
+                            edges.push((distance, if grid[i] { (i, j) } else { (j, i) }));
+                        }
+                    }
+                }
+                edges.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let start = Instant::now();
+                let (mut cusps, mut nothing) = (0, 0);
+                let found = edges.iter().take(100).find_map(|&(_, (i, j))| match land(&with(place(i)), *entry, place(j), false) {
+                    Crossing::Infinite(z) => Some(z),
+                    Crossing::Cusp => { cusps += 1; None }
+                    Crossing::Nothing => { nothing += 1; None }
+                });
+                let time = start.elapsed();
+                let end = found.map(|z| Domain::build(&with(z)));
+                println!("edge {name:14} {} edges, closest {:.3}, moved {:.3} to {found:?}, after {cusps} cusps and {nothing} others, {time:.0?}, {:?}", edges.len(), edges.first().map_or(0.0, |e| e.0),
+                    found.map_or(0.0, |z| (z - from).norm_sq().sqrt()), end.as_ref().map(|d| (d.guess, d.face_count)));
+                assert_eq!(found.is_some(), *works, "{name}");
+                assert!(end.is_none_or(|d| !d.complete && d.guess.is_some_and(|g| g.is_infinite())), "{name} doesn't look geometrically infinite");
             });
         }
     });

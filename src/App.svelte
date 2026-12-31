@@ -126,9 +126,10 @@
     const [all, idx] = [$state.snapshot(matrices) as CMat[], activeIdx]
     history.follow(path.map(gens => ({ matrices: all.map((m, i) => idx.includes(i) ? gens[idx.indexOf(i)] : m) })))
   })
-  const running = $derived(actions.finding || history.running)
-  const plot = usePlot(() => isoFocus && { matrices, ...isoFocus })
+  const plot = usePlot(() => isoFocus && { matrices, ...isoFocus }, path => history.follow(path.map(matrices => ({ matrices }))))
 
+  const finding = $derived(actions.finding || plot.moving)
+  const running = $derived(finding || history.running)
   let actionList: { action: Action; name: string; enabled: boolean }[] = $derived([
     { action: 'pinch', name: 'Pinch tubes to cusps', enabled: !!status?.discrete },
     { action: 'drop', name: 'Drop to geometrically infinite', enabled: !!status?.discrete && gens.length === 2 },
@@ -145,13 +146,14 @@
   function undo() {
     animateIdx = undefined
     // If it is still finding a path, nothing has changed yet.
-    if (actions.finding) actions.stop()
-    else history.undo()
+    if (!finding) return history.undo()
+    actions.stop()
+    plot.cancel()
   }
 
   function redo() {
     animateIdx = undefined
-    if (!actions.finding) history.redo()
+    if (!finding) history.redo()
   }
 
   function togglePlaying() {
@@ -182,6 +184,7 @@
     const { id, elt } = isoFocus
     return [
       plot.on ? { name: 'Hide plot', act: plot.hide } : { name: 'Plot where it isn’t discrete', act: plot.start },
+      { name: 'Move to boundary', act: () => { animateIdx = undefined; plot.move(!!status?.guess && status.guess !== 'finite') } },
       { name: 'Make determinant 1', act: () => matrixMakeDeterminantOne(id, elt) },
     ]
   })
@@ -192,6 +195,7 @@
     const ex = examples.find(ex => ex.name === name)
     if (!ex) return
     actions.stop()
+    plot.cancel()
     const before = $state.snapshot({ matrices, depth, showIso })
     history.change({ before, after: { matrices: structuredClone(ex.matrices), depth: ex.depth, showIso: [true, true] } })
   }
@@ -271,9 +275,9 @@
   </div>
   <div class="sidebar">
     <div class="sidebar-row">
-      <button disabled={!actions.finding && !history.canUndo} onclick={undo}>Undo</button>
-      <button disabled={actions.finding || !history.canRedo} onclick={redo}>Redo</button>
-      <button class="control" disabled={actions.finding || !history.control} onclick={togglePlaying} aria-label={control.label} title={control.label}>
+      <button disabled={!finding && !history.canUndo} onclick={undo}>Undo</button>
+      <button disabled={finding || !history.canRedo} onclick={redo}>Redo</button>
+      <button class="control" disabled={finding || !history.control} onclick={togglePlaying} aria-label={control.label} title={control.label}>
         <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><path d={control.icon} /></svg>
       </button>
     </div>
@@ -298,7 +302,7 @@
         <div class="entry-actions">
           <MenuButton label="Entry actions" items={entryActions} disabled={!isoFocus || running} title={isoFocus ? undefined : 'Select a matrix entry first'} />
         </div>
-        <PlaneInput value={focusedComplex} onchange={setFocusedComplex} plot={plot.shown} />
+        <PlaneInput value={focusedComplex} onchange={setFocusedComplex} plot={plot.shown} message={plot.message} />
       </div>
     </div>
     <div class="sidebar-row">

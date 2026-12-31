@@ -8,6 +8,7 @@
 //! group at the edge is geometrically infinite.
 //!
 //! So this goes in many directions at once, and stops at the first edge that isn't very close to a new cusp.
+//! `land` does the same in only one direction, for when it is known where to look.
 
 use crate::actions::STEPS;
 use crate::domain::Domain;
@@ -33,6 +34,8 @@ const PAST: [f64; 2] = [1e-7, 1e-5];
 const LOOKS: usize = 14;
 /// With fewer faces than this, something went wrong early on in the search.
 const LEAST_FACES: usize = 40;
+/// With fewer than this near the edge, the group is on its own among those that aren't discrete.
+const LEAST_FACES_NEARBY: usize = 20;
 /// A loop with less than this for half its length is close to being a cusp, unless there was one like that before.
 const SHORT: f64 = 0.1;
 
@@ -91,42 +94,41 @@ fn moved(gens: &[M], change: &[C], by: f64, kept: &Kept) -> Option<Vec<M>> {
 /// A way out from the group, as what it is after each step, and which way it goes from there.
 type Way = Vec<(Vec<M>, Change)>;
 
-/// Where the edge is in the last step of a way, and half the length of the shortest loop there.
+/// Where the edge is along a line of groups, which `at` gives, and half the length of the shortest loop there and
+/// how many faces the domain has.
 struct Edge {
-    way: Way,
     low: f64,
     high: f64,
     shortest: f64,
+    face_count: usize,
 }
 
 impl Edge {
-    fn new(way: Way, stride: f64, kept: &Kept) -> Option<Edge> {
-        let mut edge = Edge { way, low: 0.0, high: stride, shortest: 0.0 };
-        edge.halve(FIRST_HALVINGS, kept)?;
-        let gens = edge.at(edge.low, kept)?;
-        edge.shortest = short_loops(&Domain::search(&gens), &gens).first().map_or(f64::INFINITY, |l| l.from.re);
+    /// It should be somewhere between 0 and `stride`.
+    fn new(stride: f64, at: &dyn Fn(f64) -> Option<Vec<M>>) -> Option<Edge> {
+        let mut edge = Edge { low: 0.0, high: stride, shortest: 0.0, face_count: 0 };
+        edge.halve(FIRST_HALVINGS, at)?;
+        let gens = at(edge.low)?.iter().map(M::normalized).collect::<Option<Vec<M>>>()?;
+        let domain = Domain::search(&gens);
+        edge.face_count = domain.face_count;
+        edge.shortest = short_loops(&domain, &gens).first().map_or(f64::INFINITY, |l| l.from.re);
         Some(edge)
     }
 
-    fn at(&self, by: f64, kept: &Kept) -> Option<Vec<M>> {
-        let (gens, change) = self.way.last()?;
-        moved(gens, change, by, kept)
-    }
-
-    fn halve(&mut self, times: usize, kept: &Kept) -> Option<()> {
+    fn halve(&mut self, times: usize, at: &dyn Fn(f64) -> Option<Vec<M>>) -> Option<()> {
         for _ in 0..times {
             let middle = 0.5 * (self.low + self.high);
-            if Domain::finishes(&self.at(middle, kept)?) { self.low = middle } else { self.high = middle }
+            if Domain::finishes(&at(middle)?) { self.low = middle } else { self.high = middle }
         }
         Some(())
     }
 
-    /// How far to go in the last step to get to where it looks geometrically infinite.
-    fn find(&mut self, stride: f64, kept: &Kept) -> Option<f64> {
-        self.halve(HALVINGS - FIRST_HALVINGS, kept)?;
+    /// How far to go to get to where it looks geometrically infinite.
+    fn find(&mut self, stride: f64, at: &dyn Fn(f64) -> Option<Vec<M>>) -> Option<f64> {
+        self.halve(HALVINGS - FIRST_HALVINGS, at)?;
         for i in 0..LOOKS {
             let by = self.low + stride * PAST[0] * (PAST[1] / PAST[0]).powf(i as f64 / (LOOKS - 1) as f64);
-            let d = Domain::search(&self.at(by, kept)?);
+            let d = Domain::search(&at(by)?);
             if !d.complete && d.guess.is_some_and(Guess::is_infinite) && d.face_count >= LEAST_FACES {
                 return Some(by);
             }
@@ -136,6 +138,37 @@ impl Edge {
         }
         None
     }
+}
+
+/// What is at the edge between a discrete group and one that isn't.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Crossing {
+    /// Nothing that looks geometrically infinite.
+    Nothing,
+    /// It is close to a new cusp.
+    Cusp,
+    /// It looks geometrically infinite when the entry is this.
+    Infinite(C),
+}
+
+/// Changes one entry, counting through all of the matrices, in a line from what it is to `to`. It doesn't matter if
+/// it is close to a new cusp if `any`.
+pub fn land(input: &[M], entry: usize, to: C, any: bool) -> Crossing {
+    let from = input[entry / 4].0[entry % 4];
+    let value = |by: f64| from + (to - from).scale(by);
+    let at = |by: f64| {
+        let mut out = input.to_vec();
+        out[entry / 4].0[entry % 4] = value(by);
+        Some(out)
+    };
+    let Some(mut edge) = Edge::new(1.0, &at) else { return Crossing::Nothing };
+    if edge.face_count < LEAST_FACES_NEARBY {
+        return Crossing::Nothing;
+    }
+    if !any && edge.shortest < SHORT {
+        return Crossing::Cusp;
+    }
+    edge.find(1.0, &at).map_or(Crossing::Nothing, |by| Crossing::Infinite(value(by)))
 }
 
 /// The groups on the way to one that looks geometrically infinite, or none if no way was found. The generators
@@ -174,7 +207,8 @@ pub fn drop(gens: &[M]) -> Vec<Vec<M>> {
     let short = SHORT.min(0.5 * short_loops(&domain, gens).first().map_or(f64::INFINITY, |l| l.from.re));
     let mut found: Option<(f64, Way)> = None;
     // Those that are too close to a new cusp are only used if there is nothing else.
-    let mut close: Vec<Edge> = vec![];
+    let mut close: Vec<(Edge, Way)> = vec![];
+    let from = |way: &Way, by: f64| way.last().and_then(|(gens, change)| moved(gens, change, by, &kept));
     let mut tried = 0;
     'search: for _ in 0..MAX_STRIDES {
         for mut way in std::mem::take(&mut ways) {
@@ -187,22 +221,22 @@ pub fn drop(gens: &[M]) -> Vec<Vec<M>> {
                 }
                 continue;
             }
-            let Some(mut edge) = Edge::new(way, stride, &kept) else { continue };
+            let Some(mut edge) = Edge::new(stride, &|by| from(&way, by)) else { continue };
             if edge.shortest < short {
-                close.push(edge);
+                close.push((edge, way));
                 continue;
             }
             tried += 1;
-            if let Some(by) = edge.find(stride, &kept) {
-                found = Some((by, edge.way));
+            if let Some(by) = edge.find(stride, &|by| from(&way, by)) {
+                found = Some((by, way));
             }
             if found.is_some() || tried == MAX_EDGES {
                 break 'search;
             }
         }
     }
-    close.sort_by(|a, b| b.shortest.total_cmp(&a.shortest));
-    let last = || close.into_iter().take(MAX_EDGES).find_map(|mut edge| Some((edge.find(stride, &kept)?, edge.way)));
+    close.sort_by(|a, b| b.0.shortest.total_cmp(&a.0.shortest));
+    let last = || close.into_iter().take(MAX_EDGES).find_map(|(mut edge, way)| Some((edge.find(stride, &|by| from(&way, by))?, way)));
     let Some((by, way)) = found.or_else(last) else { return vec![] };
     let length = (way.len() - 1) as f64 * stride + by;
     let at = |i: usize| {

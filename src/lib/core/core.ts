@@ -1,4 +1,4 @@
-import type { CMat } from '../math/math'
+import type { CMat, Complex } from '../math/math'
 
 export type TreeRequest = {
   kind: 'tree'
@@ -46,7 +46,18 @@ export type PlotRequest = {
   points: Float64Array
 }
 
-export type Request = TreeRequest | MoveRequest | DomainRequest | ActionRequest | PlotRequest
+// Looks for a geometrically infinite group while changing one entry in a line, from a discrete group to one that
+// isn't.
+export type EdgeRequest = {
+  kind: 'edge'
+  matrices: Float64Array
+  entry: number
+  to: Complex
+  // Whether it can be close to a new cusp.
+  any: boolean
+}
+
+export type Request = TreeRequest | MoveRequest | DomainRequest | ActionRequest | PlotRequest | EdgeRequest
 
 // The buffers hold GPU data; see wasm/src/tree.rs and wasm/src/domain.rs.
 export interface TreeResult {
@@ -84,7 +95,15 @@ export interface PlotResult {
   discrete: Uint8Array
 }
 
-export type Result = TreeResult | MoveResult | DomainResult | ActionResult | PlotResult
+export interface EdgeResult {
+  kind: 'edge'
+  // The value of the entry, if it found one.
+  value?: Complex
+  // If it is close to a new cusp, so it didn't look any further.
+  cusp: boolean
+}
+
+export type Result = TreeResult | MoveResult | DomainResult | ActionResult | PlotResult | EdgeResult
 
 // What is needed to draw the quotient from inside. The buffers hold GPU data, except for the last few; see
 // wasm/src/inside.rs.

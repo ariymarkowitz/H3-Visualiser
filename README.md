@@ -24,6 +24,7 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
 - The 'Entry actions' menu has actions for the selected matrix entry, which has a blue outline.
     - 'Plot where it isn't discrete' shades the values in the 2D number input that don't seem to give a discrete group, if the other entries stay the same. It takes a few seconds, starting with a rough version. It shades wherever no (finished) Dirichlet domain is found, so it includes some discrete groups: geometrically infinite ones, and those on their own among groups that aren't discrete, such as the figure-eight knot group. The plot is hidden if another entry changes.
+    - 'Move to boundary' shows the same plot, and moves the entry to the edge of the shaded part, approximately where it is closest, making sure that the group there looks geometrically infinite. The very closest point is often a group with a new cusp, which is geometrically finite, so it goes a bit further if it needs to.
     - 'Make determinant 1' does the same as pressing 'd'.
 
 - The 'Example' dropdown loads an example pair of generators. 'Figure-eight knot fibre' and 'Singly degenerate group' are geometrically infinite, so they have only an approximate Dirichlet domain, and small parts of their limit sets are missing.

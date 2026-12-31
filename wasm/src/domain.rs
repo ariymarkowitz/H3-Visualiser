@@ -1097,7 +1097,7 @@ impl Domain {
     }
 
     /// Whether the search finishes, which is much quicker to find on its own.
-    pub(crate) fn finishes(input: &[M]) -> bool {
+    pub fn finishes(input: &[M]) -> bool {
         Domain::search_for(input, false).complete
     }
 
