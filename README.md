@@ -114,7 +114,7 @@ This shows the group as seen in the Poincaré ball model.
 
 ### Inside view
 
-This shows a discrete group as it looks from the inside of the quotient space. You can drag to look around, fly with arrow keys, scroll/pinch, or WSAD/QE, and reset the position with R.
+This shows a discrete group as it looks from the inside of the quotient space. You can drag to look around, fly with arrow keys, scroll/pinch, or WASD/QE, and reset the position with R.
 
 The space is rendered with true [geodesics](https://en.wikipedia.org/wiki/Geodesic), which means light follows straight lines. Equivalently you are always at the centre of a Poincaré ball.
 As in the outside view, the orbits of the origin and the corresponding edges in the Cayley graph are visible.
