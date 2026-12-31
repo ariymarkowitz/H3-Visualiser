@@ -6,7 +6,7 @@ https://ariymarkowitz.github.io/H3-Visualiser/
 
 This is a web-based visualiser of 2-generated subgroups of [$SL_2(\mathbb{C})$](https://en.wikipedia.org/wiki/Special_linear_group) in [hyperbolic 3-space](https://en.wikipedia.org/wiki/Hyperbolic_space). Now with more features than ever!
 
-This app requires a browser with WebGPU support. It no longer runs very well on a phone. I might try to make it work better on mobile in the future.
+This app requires a browser with WebGPU support (unfortunately that means no Android).
 
 ## About
 
@@ -46,7 +46,7 @@ You can undo a change to the matrices or an action (see below). For actions that
 
 ### Entry actions
 
-- Plot where it isn't discrete: show a plot on the complex plane input of the (approximate) set of values for which the group is indiscrete. With one parameter selected in a pair of [parabolic](https://en.wikipedia.org/wiki/M%C3%B6bius_transformation#Parabolic_transforms) generators, this is the exterior of the famous [Riley slice](https://en.wikipedia.org/wiki/Riley_slice). This does not show isolated points of discrete groups buried inside the indiscrete set.
+- Plot indiscrete region: show a plot on the complex plane input of the (approximate) set of values for which the group is indiscrete. With one parameter selected in a pair of [parabolic](https://en.wikipedia.org/wiki/M%C3%B6bius_transformation#Parabolic_transforms) generators, this is the exterior of the famous [Riley slice](https://en.wikipedia.org/wiki/Riley_slice). This does not show isolated points of discrete groups buried inside the indiscrete set.
 
 - Move to boundary: move the point to approximately the closest point on the boundary of the indiscrete set. This makes the group [geometrically infinite](https://en.wikipedia.org/wiki/Geometric_finiteness).
 
@@ -133,6 +133,7 @@ There are a lot of optimisations described in the [reference page](docs/referenc
 - When building the tree, we do a quick search for elements that move the centre the least. These are the elements we use to build our vertex list, along with those that glue the faces of the Dirichlet domain once it is known, which makes sure that no branches are missed. Then we fill in the edges and remaining vertices. Elements more than a certain distance away are cut off.
 - When moving the ball or flying around, we apply cheaper rendering methods to make it faster. When the scene stops moving, we then apply the more expensive, higher quality render.
 - When dragging or animating the matrix entries, the program recomputes the vertices on the existing tree if it is large, instead of building a new tree, then it rebuilds the tree when movement stops. This is less accurate but works in most cases. Small trees are rebuilt at every step.
+- There is a low quality mode for mobile and lightweight devices.
 
 ## Development
 
