@@ -107,14 +107,9 @@ impl<F: Fn(V3) -> bool> Wall<'_, F> {
 /// the wall. `edges` are directions just inside the edges of the unfinished openings.
 pub fn signs(faces: &[Point], walls: &[Point], edges: Vec<V3>, reach: f64, is_unfinished: impl Fn(V3) -> bool) -> Vec<Sign> {
     let wall = Wall { faces, walls, reach, is_unfinished };
-    let spiral = (0..SAMPLES).map(|i| {
-        let z = 1.0 - (2 * i + 1) as f64 / SAMPLES as f64;
-        let (r, angle) = ((1.0 - z * z).sqrt(), i as f64 * PI * (3.0 - 5f64.sqrt()));
-        [r * angle.cos(), r * angle.sin(), z]
-    });
     // Small parts can be between those, so it also looks from the middle of each wall, and from the edges.
     let mut starts: Vec<(V3, f64)> =
-        spiral.chain(edges).chain(walls.iter().map(|&w| unit_vector(space(w)))).filter_map(|v| Some((v, wall.room(v)?))).collect();
+        spiral(SAMPLES).chain(edges).chain(walls.iter().map(|&w| unit_vector(space(w)))).filter_map(|v| Some((v, wall.room(v)?))).collect();
     starts.sort_by(|a, b| b.1.total_cmp(&a.1));
     let mut signs: Vec<(Sign, f64)> = vec![];
     let mut smaller: Option<(V3, f64)> = None;

@@ -1,6 +1,6 @@
 import type { DomainResult } from '../core/core'
 import { lorentz } from '../math/h3-math'
-import type { CMat } from '../math/math'
+import { unpackMatrix } from '../math/math'
 import type { RGB } from './renderer'
 
 // Hyperboloid points (x, y, z, t), and 4x4 matrices acting on them in column-major order. The
@@ -12,7 +12,7 @@ export const product = (a: Point, b: Point) => a[0] * b[0] + a[1] * b[1] + a[2] 
 export const plus = (a: Point, b: Point, s: number) => a.map((x, i) => x + s * b[i])
 export const times = (a: Point, s: number) => a.map(x => x * s)
 export const column = (m: Matrix, i: number) => m.slice(4 * i, 4 * i + 4)
-export const apply = (m: Matrix, p: Point) => [0, 1, 2, 3].map(i => m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i] * p[3])
+const apply = (m: Matrix, p: Point) => [0, 1, 2, 3].map(i => m[i] * p[0] + m[4 + i] * p[1] + m[8 + i] * p[2] + m[12 + i] * p[3])
 export const compose = (m: Matrix, n: Matrix) => [0, 1, 2, 3].flatMap(i => apply(m, column(n, i)))
 export const negated = (p: Point) => [p[0], p[1], p[2], -p[3]]
 
@@ -43,7 +43,7 @@ export function readFaces(domain: DomainResult): Face[] {
   const rows = Array.from({ length: data.length / 18 }, (_, i) => [...data.subarray(18 * i, 18 * i + 18)])
   const faces: Face[] = rows.map(row => ({
     normal: row.slice(0, 4),
-    pairing: lorentz([4, 6, 8, 10].map(i => ({ re: row[i], im: row[i + 1] })) as CMat),
+    pairing: lorentz(unpackMatrix(row, 4)),
     color: row.slice(12, 15) as RGB,
     number: row[15],
     first: row[17] === 1,
@@ -56,7 +56,7 @@ export function readFaces(domain: DomainResult): Face[] {
 const LETTERS = 'FRGPLQ4kah2t&?eg£€¶ξ'
 
 // Something drawn on a face, to show how it is glued to its pair.
-export interface FaceSymbol {
+interface FaceSymbol {
   face: Face
   middle: Point
   right: Point

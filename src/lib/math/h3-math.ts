@@ -1,4 +1,4 @@
-import { cadd, cconj, cmul, cnormsq, complex, crmul, csub, mnormalize, vadd, vcross, vdot, vec3, vnormalize, vrmul, type CMat, type Vec3 } from './math'
+import { cadd, cconj, cmul, cnormsq, complex, crmul, csub, mmul, mnormalize, vadd, vcross, vdot, vec3, vnormalize, vrmul, type CMat, type Vec3 } from './math'
 
 // Hyperbolic 3-space is modelled as the hyperboloid of points (x, y, z, t) with
 // t² - x² - y² - z² = 1. The Poincaré ball point is (x, y, z) / (t + 1). A
@@ -7,33 +7,22 @@ import { cadd, cconj, cmul, cnormsq, complex, crmul, csub, mnormalize, vadd, vcr
 // by h -> m h m*, up to the sign of y. The same convention is used in
 // wasm/src/math.rs.
 
+// h for each of x, y, z and t.
+const AXES: CMat[] = [
+  [complex(0), complex(1), complex(1), complex(0)],
+  [complex(0), complex(0, -1), complex(0, 1), complex(0)],
+  [complex(1), complex(0), complex(0), complex(-1)],
+  [complex(1), complex(0), complex(0), complex(1)],
+]
+
 // The action of m as a 4x4 matrix, in column-major order. m must have
 // determinant 1.
 export function lorentz(m: CMat): number[] {
-  const [a, b, c, d] = m
-  // m h m* for h with a single 1 at each position, as the entries needed below.
-  const image = (left: [typeof a, typeof a], right: [typeof a, typeof a]) => ({
-    p: cmul(left[0], cconj(right[0])),
-    q: cmul(left[0], cconj(right[1])),
-    s: cmul(left[1], cconj(right[1])),
+  const star = [m[0], m[2], m[1], m[3]].map(cconj) as CMat
+  return AXES.flatMap(h => {
+    const [p, q, , s] = mmul(mmul(m, h), star)
+    return [q.re, -q.im, (p.re - s.re) / 2, (p.re + s.re) / 2]
   })
-  type Image = ReturnType<typeof image>
-  const col0: [typeof a, typeof a] = [a, c]
-  const col1: [typeof a, typeof a] = [b, d]
-  const [e00, e01, e10, e11] = [image(col0, col0), image(col0, col1), image(col1, col0), image(col1, col1)]
-  const sum = (u: Image, v: Image): Image => ({ p: cadd(u.p, v.p), q: cadd(u.q, v.q), s: cadd(u.s, v.s) })
-  const difference = (u: Image, v: Image): Image => ({ p: csub(u.p, v.p), q: csub(u.q, v.q), s: csub(u.s, v.s) })
-  const point = ({ p, q, s }: Image) => [q.re, -q.im, (p.re - s.re) / 2, (p.re + s.re) / 2]
-
-  // The image of y is the image of h = [0, -i; i, 0], that is i(e10 - e01).
-  const { p, q, s } = difference(e10, e01)
-  const turn = (z: typeof a) => ({ re: -z.im, im: z.re })
-  return [
-    ...point(sum(e01, e10)),
-    ...point({ p: turn(p), q: turn(q), s: turn(s) }),
-    ...point(difference(e00, e11)),
-    ...point(sum(e00, e11)),
-  ]
 }
 
 // Where m takes the origin, in the ball. m must have determinant 1.

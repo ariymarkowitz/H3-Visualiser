@@ -45,9 +45,8 @@ fn ends(m: &[M], inverse: &[usize]) -> Option<[End; 2]> {
         let found = words.iter().filter(|w| !w.0.limit_points().is_empty());
         if let Some(&(w, first, last)) = found.max_by(|a, b| size(&a.0).total_cmp(&size(&b.0))) {
             // It scales up the one that it moves points towards.
-            let scaled = |s: Spinor| w.apply(s).iter().map(|z| z.norm_sq()).sum::<f64>();
             let [p, q] = w.fixed_points();
-            let (p, q) = if scaled(p) >= scaled(q) { (p, q) } else { (q, p) };
+            let (p, q) = if norm_sq(w.apply(p)) >= norm_sq(w.apply(q)) { (p, q) } else { (q, p) };
             return Some([(p, first), (q, inverse[last])]);
         }
         words = words
@@ -65,7 +64,7 @@ pub fn limits(input: &[M]) -> Limits {
     let m: Vec<M> = gens.iter().map(|g| g.m).collect();
     let inverse: Vec<usize> = gens.iter().map(|g| g.inverse as usize).collect();
     let Some(ends) = ends(&m, &inverse) else { return Limits::Few(vec![]) };
-    let same = |s: Spinor, t: Spinor| (s[0] * t[1] - s[1] * t[0]).norm_sq() < 1e-12;
+    let same = |s: Spinor, t: Spinor| gap(s, t) < 1e-12;
     let mut few = vec![ends[0].0, ends[1].0];
     if same(few[0], few[1]) {
         few.pop();

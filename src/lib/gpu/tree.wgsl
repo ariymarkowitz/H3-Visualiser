@@ -13,8 +13,6 @@ override SEGMENTS: u32 = 1;
 // Flat pieces around the half of a tube.
 override PIECES: u32 = 1;
 
-// Radius of a vertex, in tube radii.
-const NODE = 1.7;
 // How much larger the vertex and edge that can be dragged are.
 const HELD_NODE = 1.6;
 const HELD_EDGE = 1.7;
@@ -78,11 +76,9 @@ fn edgeVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) 
 
   let light = lightFrom();
   let shine = normalize(light + toEye);
-  let depth = dot(p - frame.eye, frame.forward);
   var out: EdgeVarying;
   out.position = frame.viewProj * vec4f(q, 1.0);
-  let fogged = clamp((depth - frame.distance + 1.0) / 2.0, 0.0, 1.0) * frame.fade;
-  out.across = vec2f(s, 1.0 - (1.0 - fogged) * mix(PALEST, 1.0, thin));
+  out.across = vec2f(s, 1.0 - (1.0 - fogAt(p)) * mix(PALEST, 1.0, thin));
   out.light = vec4f(dot(side, light), dot(front, light), dot(side, shine), dot(front, shine));
   out.generator = generator;
   return out;

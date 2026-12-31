@@ -25,10 +25,8 @@
   }
 
   function parse(input: string): Complex {
-    if (input === '') return complex(0)
-    const matches = fullMatch.exec(input)
-    if (!matches || !matches.groups) return complex(0)
-    const g = matches.groups
+    const g = fullMatch.exec(input)?.groups
+    if (!g) return complex(0)
     if (g.re) {
       const re = signed(g.re_sign, g.re)
       return g.has_imag ? complex(re, signed(g.im_sign, g.im)) : complex(re)
@@ -38,8 +36,8 @@
   }
 
   function formatShort(n: number) {
-    const precision = Math.min(2, n.toString().split(".")[1]?.length || 0)
-    return n.toFixed(precision);
+    const precision = Math.min(2, n.toString().split('.')[1]?.length ?? 0)
+    return n.toFixed(precision)
   }
 
   // Omit a unit coefficient, so ±1 formats as "i"/"-i".
@@ -48,7 +46,7 @@
   }
 
   function toString(z: Complex) {
-    if (cIsZero(z)) return `0`
+    if (cIsZero(z)) return '0'
     if (z.re === 0) return formatImag(z.im)
     if (z.im === 0) return formatShort(z.re)
     return `${formatShort(z.re)}${z.im >= 0 ? '+' : '-'}${formatImag(Math.abs(z.im))}`

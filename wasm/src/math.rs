@@ -5,7 +5,7 @@
 //! Points of the boundary sphere are written as spinors: the unit vector
 //! (z, w) in ℂ² stands for the boundary point z / w.
 
-use std::ops::{Add, Mul, Neg, Sub};
+use std::{f64::consts::PI, ops::{Add, Mul, Neg, Sub}};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct C {
@@ -17,12 +17,18 @@ pub const fn c(re: f64, im: f64) -> C {
     C { re, im }
 }
 
+pub const ZERO: C = c(0.0, 0.0);
+pub const ONE: C = c(1.0, 0.0);
+
 impl C {
     pub fn conj(self) -> C {
         c(self.re, -self.im)
     }
     pub fn norm_sq(self) -> f64 {
         self.re * self.re + self.im * self.im
+    }
+    pub fn size(self) -> f64 {
+        self.norm_sq().sqrt()
     }
     pub fn scale(self, k: f64) -> C {
         c(self.re * k, self.im * k)
@@ -34,7 +40,7 @@ impl C {
         // The second branch avoids cancellation near the negative real axis.
         let r = self.re.hypot(self.im);
         if r == 0.0 {
-            c(0.0, 0.0)
+            ZERO
         } else if self.re >= 0.0 {
             let x = ((r + self.re) / 2.0).sqrt();
             c(x, self.im / (2.0 * x))
@@ -73,6 +79,10 @@ impl Neg for C {
     }
 }
 
+pub fn size(v: &[C]) -> f64 {
+    v.iter().map(|z| z.norm_sq()).sum::<f64>().sqrt()
+}
+
 pub type V3 = [f64; 3];
 
 #[inline(always)]
@@ -91,13 +101,50 @@ pub fn lerp(a: V3, b: V3, t: f64) -> V3 {
 pub fn cross(a: V3, b: V3) -> V3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
+pub fn length(v: V3) -> f64 {
+    dot(v, v).sqrt()
+}
+pub fn unit_vector(v: V3) -> V3 {
+    scale(v, 1.0 / length(v))
+}
+/// The square of the distance between two points.
+pub fn distance_sq(a: V3, b: V3) -> f64 {
+    let d = sub(a, b);
+    dot(d, d)
+}
+pub fn mean(points: &[V3]) -> V3 {
+    let sum = points.iter().fold([0.0; 3], |s, p| [0, 1, 2].map(|i| s[i] + p[i]));
+    scale(sum, 1.0 / points.len() as f64)
+}
+/// The ends of each side of a polygon.
+#[inline(always)]
+pub fn sides(polygon: &[V3]) -> impl Iterator<Item = (V3, V3)> + '_ {
+    (0..polygon.len()).map(|i| (polygon[i], polygon[if i + 1 < polygon.len() { i + 1 } else { 0 }]))
+}
+/// Two unit vectors at right angles to this one, and to each other.
+pub fn across(n: V3) -> [V3; 2] {
+    let e = unit_vector(cross(n, if n[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
+    [e, cross(n, e)]
+}
+/// Points spread evenly on the unit sphere, along a spiral.
+pub fn spiral(count: usize) -> impl Iterator<Item = V3> {
+    (0..count).map(move |i| {
+        let z = 1.0 - (2 * i + 1) as f64 / count as f64;
+        let (y, x) = (i as f64 * PI * (3.0 - 5f64.sqrt())).sin_cos();
+        let r = (1.0 - z * z).sqrt();
+        [r * x, r * y, z]
+    })
+}
+pub fn pack_v3(v: V3, w: f64) -> [f32; 4] {
+    [v[0], v[1], v[2], w].map(|x| x as f32)
+}
 
 /// Row-major [a, b, c, d].
 #[derive(Clone, Copy, Debug)]
 pub struct M(pub [C; 4]);
 
 impl M {
-    pub const ID: M = M([c(1.0, 0.0), c(0.0, 0.0), c(0.0, 0.0), c(1.0, 0.0)]);
+    pub const ID: M = M([ONE, ZERO, ZERO, ONE]);
 
     pub fn from_slice(s: &[f64]) -> M {
         M([c(s[0], s[1]), c(s[2], s[3]), c(s[4], s[5]), c(s[6], s[7])])
@@ -114,7 +161,7 @@ impl M {
             return None;
         }
         // If it is only off by rounding, dividing by it would add error.
-        if (d - c(1.0, 0.0)).norm_sq().sqrt() <= 8.0 * f64::EPSILON * self.size().powi(2) {
+        if (d - ONE).size() <= 8.0 * f64::EPSILON * self.size().powi(2) {
             return Some(*self);
         }
         let s = d.sqrt();
@@ -123,7 +170,7 @@ impl M {
 
     /// The Frobenius norm.
     pub fn size(&self) -> f64 {
-        self.0.iter().map(|z| z.norm_sq()).sum::<f64>().sqrt()
+        size(&self.0)
     }
 
     #[inline(always)]
@@ -242,6 +289,11 @@ impl Approx {
         Approx { m: self.m.inv(), err: self.err }
     }
 
+    /// self · o · self⁻¹ · o⁻¹.
+    pub fn commutator(&self, o: &Approx) -> Approx {
+        self.mul(o).mul(&self.inv()).mul(&o.inv())
+    }
+
     /// How far this moves the origin, as cosh.
     pub fn cosh(&self) -> f64 {
         self.m.orbit_point().0
@@ -257,6 +309,11 @@ pub fn norm_sq(s: Spinor) -> f64 {
 pub fn unit(s: Spinor) -> Spinor {
     let k = 1.0 / norm_sq(s).sqrt();
     [s[0].scale(k), s[1].scale(k)]
+}
+
+/// How far apart the points of two unit spinors are, as the square of half the distance on the sphere.
+pub fn gap(s: Spinor, t: Spinor) -> f64 {
+    (s[0] * t[1] - s[1] * t[0]).norm_sq()
 }
 
 /// The point of the unit sphere for a unit spinor.

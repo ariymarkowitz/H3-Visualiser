@@ -38,15 +38,11 @@ const MAX_FACES: usize = 4;
 /// The most letters in a loop.
 const MAX_LETTERS: usize = 400;
 
-fn norm(z: C) -> f64 {
-    z.re.hypot(z.im)
-}
-
 /// Half the complex length of an element with this trace, which is 2 cosh of it. The real part isn't negative.
 pub(crate) fn half_length(trace: C) -> C {
-    let (z, one) = (trace.scale(0.5), c(1.0, 0.0));
-    let e = z + (z - one).sqrt() * (z + one).sqrt();
-    let l = c(norm(e).ln(), e.im.atan2(e.re));
+    let z = trace.scale(0.5);
+    let e = z + (z - ONE).sqrt() * (z + ONE).sqrt();
+    let l = c(e.re.hypot(e.im).ln(), e.im.atan2(e.re));
     if l.re < 0.0 { -l } else { l }
 }
 
@@ -69,8 +65,6 @@ pub(crate) struct Equation {
 
 /// The value of something, then how it changes with each entry of the generators.
 type Row = (C, Vec<C>);
-
-const ZERO: C = c(0.0, 0.0);
 
 /// The matrix of each letter. These are linear in the entries, even for inverses.
 fn letters(gens: &[M]) -> Vec<M> {
@@ -132,7 +126,6 @@ pub(crate) struct Basis {
 impl Basis {
     /// Adds a row and how much its value should change. False if it depends on the others.
     pub(crate) fn add(&mut self, row: &[C], change: C) -> bool {
-        let size = |v: &[C]| v.iter().map(|z| z.norm_sq()).sum::<f64>().sqrt();
         let (mut v, mut want) = (row.to_vec(), change);
         // Twice, as the first time leaves rounding errors.
         for _ in 0..2 {
@@ -170,7 +163,7 @@ pub(crate) fn solve(gens: &[M], equations: &[Equation], values: &[C]) -> Option<
         let mut basis = Basis::default();
         for k in 0..out.len() {
             let (value, row) = det_row(&out, k);
-            basis.add(&row, c(1.0, 0.0) - value);
+            basis.add(&row, ONE - value);
         }
         for (e, &want) in equations.iter().zip(values) {
             let (value, row) = e.row(&out);
@@ -179,7 +172,7 @@ pub(crate) fn solve(gens: &[M], equations: &[Equation], values: &[C]) -> Option<
             }
         }
         let change = basis.change();
-        let size = change.iter().map(|z| z.norm_sq()).sum::<f64>().sqrt();
+        let size = size(&change);
         for (i, &z) in change.iter().enumerate() {
             out[i / 4].0[i % 4] = out[i / 4].0[i % 4] + z;
         }
@@ -227,7 +220,7 @@ impl Kept {
         for k in 0..gens.len() {
             basis.add(&det_row(gens, k).1, ZERO);
         }
-        let mut relations = relations(&domain.poly, &domain.active);
+        let mut relations = relations(domain);
         // A generator that is the identity or the same as an earlier one isn't used in the words.
         for (k, g) in gens.iter().enumerate() {
             let x = 2 * k as u8;
@@ -276,9 +269,9 @@ impl Kept {
 }
 
 /// Every relation between the words of the faces follows from these.
-fn relations(poly: &Polyhedron, active: &[Element]) -> Vec<Vec<u8>> {
-    let words = poly.edge_words(active).into_iter();
-    let turns = active.iter().filter(|e| e.m.mul(&e.m).is_identity(1e-6)).map(|e| e.word.concat(&e.word));
+fn relations(domain: &Domain) -> Vec<Vec<u8>> {
+    let words = domain.edge_words.iter().cloned();
+    let turns = domain.active.iter().filter(|e| e.m.mul(&e.m).is_identity(1e-6)).map(|e| e.word.concat(&e.word));
     // In a free group they all cancel.
     words.chain(turns).map(|w| w.start().to_vec()).filter(|w| !w.is_empty() && w.len() <= MAX_LETTERS).collect()
 }
@@ -288,7 +281,7 @@ pub(crate) fn cusps(domain: &Domain) -> Vec<Vec<Vec<u8>>> {
     let mut seen: Vec<V3> = vec![];
     let mut out = vec![];
     for p in domain.poly.ideal_points(1e-7) {
-        if seen.iter().any(|&q| dot(sub(p, q), sub(p, q)) < 1e-10) {
+        if seen.iter().any(|&q| distance_sq(p, q) < 1e-10) {
             continue;
         }
         let cycle = Cycle::new(p, &domain.active, 400);
@@ -330,10 +323,7 @@ fn conjugates(m: &M, faces: &[Element]) -> Vec<M> {
     let [p, q] = m.fixed_points().map(to_sphere);
     let mut x = lerp(p, q, 0.5);
     for _ in 0..1000 {
-        let Some(e) = faces.iter().max_by(|e, f| (dot(e.n, x) - e.off).total_cmp(&(dot(f.n, x) - f.off))) else { break };
-        if dot(e.n, x) - e.off < 1e-9 {
-            break;
-        }
+        let Some(e) = furthest(faces, x) else { break };
         (m, x) = (through(&m, e), act_klein(&e.m.inv(), x));
     }
     while out.len() < 100 && !out.first().is_some_and(|first| first.same(&m, 1e-6)) {
@@ -341,7 +331,7 @@ fn conjugates(m: &M, faces: &[Element]) -> Vec<M> {
         let [_, q] = m.fixed_points().map(to_sphere);
         // The face it leaves through on the way to that end.
         let exits = faces.iter().filter(|e| dot(e.n, q) > e.off).map(|e| {
-            let (from, to) = (dot(e.n, x) - e.off, dot(e.n, q) - e.off);
+            let (from, to) = (e.past(x), e.past(q));
             ((-from / (to - from)).max(0.0), e)
         });
         let Some((t, e)) = exits.min_by(|a, b| a.0.total_cmp(&b.0)) else { break };

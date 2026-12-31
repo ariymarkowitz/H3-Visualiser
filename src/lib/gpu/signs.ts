@@ -1,14 +1,13 @@
 // The most signs there can be on the wall. Matches inside.wgsl and wasm/src/signs.rs.
 export const MOST_SIGNS = 4
-const HEIGHT = 0.625
 const LEVELS = 8
-const [WIDTH_PX, HEIGHT_PX] = [1024, 1024 * HEIGHT]
+// In pixels.
+const [w, h] = [1024, 640]
 
 // A picture of the sign, at each size down to a few pixels.
 export function signTexture(device: GPUDevice): GPUTexture {
-  const canvas = new OffscreenCanvas(WIDTH_PX, HEIGHT_PX)
+  const canvas = new OffscreenCanvas(w, h)
   const c = canvas.getContext('2d')!
-  const [w, h] = [WIDTH_PX, HEIGHT_PX]
   const [black, yellow] = ['#1c1a17', '#ffc21a']
   // Around the middle, given half of the width and height, and the radius of the corners.
   const rectangle = (color: string, x: number, y: number, radius: number) => {
@@ -45,7 +44,7 @@ export function signTexture(device: GPUDevice): GPUTexture {
   write('CONSTRUCTION', 0.635 * h)
 
   const texture = device.createTexture({
-    size: [WIDTH_PX, HEIGHT_PX],
+    size: [w, h],
     mipLevelCount: LEVELS,
     format: 'rgba8unorm',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,

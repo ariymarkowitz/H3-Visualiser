@@ -173,11 +173,6 @@ fn symbolFragment(in: SymbolVarying) -> @location(0) vec4f {
 // Whether to draw the far side of the sphere, or the near side.
 override FAR: f32 = 0.0;
 
-@vertex
-fn openingVertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-  return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
-}
-
 // How far a point of the sphere is outside a circle, if the nearest point of the circle is in
 // this arc of it. Otherwise it is further than anything can be.
 fn arcDistance(opening: Opening, v: vec3f) -> f32 {
@@ -190,16 +185,10 @@ fn arcDistance(opening: Opening, v: vec3f) -> f32 {
 // Fills the openings of the domain that would change if more faces were found.
 @fragment
 fn openingFragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
-  let offset = (position.xy - frame.viewport / 2.0) * frame.pixel;
-  let ray = frame.forward + offset.x * frame.right - offset.y * frame.up;
-  let a = dot(ray, ray);
-  let b = dot(ray, frame.eye);
-  let disc = b * b - a * frame.outside;
-  if (disc <= 0.0) { discard; }
-  let root = sqrt(disc);
-  let depth = select(frame.outside / (root - b), (root - b) / a, FAR > 0.0);
+  let hits = castRay(position.xy);
+  let depth = select(hits.near, hits.far, FAR > 0.0);
   if (depth <= 0.0) { discard; }
-  let u = normalize(frame.eye + depth * ray);
+  let u = select(hits.front, hits.back, FAR > 0.0);
 
   // Undoes the isometry. Its inverse is its transpose, but for some signs.
   let moved = vec4f(u, -1.0) * domain.isometry;

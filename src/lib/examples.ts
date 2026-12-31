@@ -1,4 +1,4 @@
-import { complex as c, cequal, minv, mmul, type CMat } from './math/math'
+import { complex as c, minv, mmul, type CMat } from './math/math'
 import type { UrlState } from './urlState'
 
 export interface Example extends Pick<UrlState, 'depth' | 'matrices'> {
@@ -83,8 +83,3 @@ export const examples: Example[] = [
   ]),
   example('Icosahedral group', 8, icosahedral()),
 ]
-
-// An example matches if it has the same isometries; depth is ignored.
-export function matchesExample(ex: Example, matrices: [CMat, CMat]) {
-  return [0, 1].every(i => ex.matrices[i].every((z, j) => cequal(z, matrices[i][j])))
-}

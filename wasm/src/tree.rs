@@ -316,9 +316,7 @@ impl Tree {
         }
         self.table[s] = id as u32;
     }
-}
 
-impl Tree {
     pub fn elements(&self) -> impl Iterator<Item = M> + '_ {
         self.vertices.iter().map(|v| v.m)
     }

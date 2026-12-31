@@ -39,14 +39,8 @@ const LEAST_FACES_NEARBY: usize = 20;
 /// A loop with less than this for half its length is close to being a cusp, unless there was one like that before.
 const SHORT: f64 = 0.1;
 
-const ZERO: C = c(0.0, 0.0);
-
 /// A change of each entry of the generators.
 type Change = Vec<C>;
-
-fn size(v: &[C]) -> f64 {
-    v.iter().map(|z| z.norm_sq()).sum::<f64>().sqrt()
-}
 
 /// The changes to leave out: those of what is kept, and those that only change the coordinates.
 fn left_out(gens: &[M], kept: &Kept) -> Basis {

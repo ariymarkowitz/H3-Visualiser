@@ -24,8 +24,6 @@ struct Inside {
   viewport: vec2f,
   // How many surfaces the sky is made of.
   surfaceCount: u32,
-  // This keeps the next one in line.
-  spare: u32,
   // The vertex of the tree, with t negated.
   vertex: vec4f,
   // How many of the openings are unfinished. They come first.
@@ -224,7 +222,6 @@ fn onMap(v: vec3f) -> vec2f {
   if (v.z < 0.0) { p = (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0)); }
   return p * 0.5 + 0.5;
 }
-
 
 // Lays the picture over the canvas. It uses the top left of its texture.
 @group(0) @binding(4) var picture: texture_2d<f32>;
@@ -641,6 +638,8 @@ fn look(offset: vec2f) -> vec3f {
   var ahead = vec4f(d.x, -d.y, 1.0 - d.z, 0.0);
   var behind = vec4f(1.0 - d.z, 0.0, -d.x, -d.y);
   var scale = vec2f(1.0 / (1.0 - d.z));
+  // The width of the ray at distance 1.
+  let sample = inside.pixel / f32(SAMPLES);
   var travelled = 0.0;
   var color = vec3f(0.0);
   // How much light gets through what is in front.
@@ -716,7 +715,6 @@ fn look(offset: vec2f) -> vec3f {
 
     // The width of the ray on the sphere at infinity, and what to scale the outlines there by, as they
     // would look very thick from far out.
-    let sample = inside.pixel / f32(SAMPLES);
     let spot = sample * exp(travelled) / sky.w;
     let gap = max(sample, OUTLINE_GAP) * exp(travelled) / sky.w;
     let thin = min(1.0, 2.5 * exp(travelled) / sky.w);
@@ -938,8 +936,7 @@ fn look(offset: vec2f) -> vec3f {
     travelled += passed;
     var clear = clearness(travelled, through, faint);
     // The width of the ray, for each unit of distance across it.
-    var thickness = inside.pixel / f32(SAMPLES) * sinh(travelled);
-    let line = edgeColor();
+    var thickness = sample * sinh(travelled);
 
     var next = i32(steps[row + hit].face);
     if (next < 0 && !UNFINISHED) {
@@ -1019,7 +1016,7 @@ fn look(offset: vec2f) -> vec3f {
       through *= 1.0 - tint;
       travelled += skipped;
       clear = clearness(travelled, through, faint);
-      thickness = inside.pixel / f32(SAMPLES) * sinh(travelled);
+      thickness = sample * sinh(travelled);
     }
     let plane = frames[next].plane;
     let X = 0.5 * (E + F);
@@ -1090,7 +1087,7 @@ fn look(offset: vec2f) -> vec3f {
       let end = begin + wallAt;
       let reached = 1.001 * nearest * cosh(min(max(abs(begin), abs(end)), 40.0));
       let size = sqrt(2.0 * nearest);
-      let sign = meetSigns(normalize(e0) * size, normalize(f0) * size, begin, min(end, 40.0), inside.pixel / f32(SAMPLES), travelled - begin, reached);
+      let sign = meetSigns(normalize(e0) * size, normalize(f0) * size, begin, min(end, 40.0), sample, travelled - begin, reached);
       if (sign.hit) {
         return color + through * mix(inside.background, sign.color, clearness(travelled + sign.at - begin, through, faint));
       }

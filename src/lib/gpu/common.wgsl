@@ -33,11 +33,91 @@ struct Frame {
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 
-// Fades colors by depth through the ball, by up to `strength` times the usual amount.
-fn fog(color: vec3f, p: vec3f, strength: f32) -> vec3f {
+// The corners of a triangle that covers everything being drawn to.
+fn screenCorner(i: u32) -> vec4f {
+  return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+@vertex
+fn screenVertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return screenCorner(i);
+}
+
+struct CubeVarying {
+  @builtin(position) position: vec4f,
+  // From -1 to 1 each way, with v going down.
+  @location(0) uv: vec2f,
+  @location(1) @interpolate(flat) face: u32,
+}
+
+// For drawing to a face of a cube map.
+@vertex
+fn cubeVertex(@builtin(vertex_index) i: u32, @builtin(instance_index) face: u32) -> CubeVarying {
+  let p = screenCorner(i);
+  return CubeVarying(p, vec2f(p.x, -p.y), face);
+}
+
+// Matches the look uniforms in renderer.ts.
+struct Look {
+  opacity: f32,
+  outline: f32,
+  // The part of the texture drawn to, along each side.
+  scale: f32,
+}
+
+// Radius of a vertex, in tube radii.
+const NODE = 1.7;
+
+fn cmul(a: vec2f, b: vec2f) -> vec2f {
+  return vec2f(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+// The color with these logs of the amounts of light.
+fn fromLogs(logs: vec3f) -> vec3f {
+  let light = exp(logs);
+  return select(1.055 * pow(light, vec3f(1.0 / 2.4)) - 0.055, 12.92 * light, light <= vec3f(0.0031308));
+}
+
+// The view ray through a place on the canvas, going a distance of 1 along the view direction.
+fn viewRay(position: vec2f) -> vec3f {
+  let offset = (position - frame.viewport / 2.0) * frame.pixel;
+  return frame.forward + offset.x * frame.right - offset.y * frame.up;
+}
+
+// Where a view ray meets the sphere.
+struct Hits {
+  // Distances along the view direction, which are negative behind the eye, or if it misses.
+  near: f32,
+  far: f32,
+  // The places on the near and far side, which mean nothing if those are negative.
+  front: vec3f,
+  back: vec3f,
+  // Cosine of the angle between the ray and the sphere's normal.
+  facing: f32,
+}
+
+fn castRay(position: vec2f) -> Hits {
+  let ray = viewRay(position);
+  let a = dot(ray, ray);
+  let b = dot(ray, frame.eye);
+  let disc = b * b - a * frame.outside;
+  if (disc <= 0.0) { return Hits(-1.0, -1.0, vec3f(0.0), vec3f(0.0), 0.0); }
+  let root = sqrt(disc);
+  // Avoids cancellation when the eye is close to the sphere.
+  let near = frame.outside / (root - b);
+  let far = (root - b) / a;
+  return Hits(near, far, normalize(frame.eye + near * ray), normalize(frame.eye + far * ray), root / sqrt(a));
+}
+
+// How much of the background's color there is at p. It depends on the depth through the ball.
+fn fogAt(p: vec3f) -> f32 {
   let depth = dot(p - frame.eye, frame.forward);
-  let amount = clamp((depth - frame.distance + 1.0) / 2.0, 0.0, 1.0) * frame.fade * strength;
-  return mix(color, frame.background, amount);
+  return clamp((depth - frame.distance + 1.0) / 2.0, 0.0, 1.0) * frame.fade;
+}
+
+// Fades a color into the background, by up to `strength` times the usual amount.
+fn fog(color: vec3f, p: vec3f, strength: f32) -> vec3f {
+  return mix(color, frame.background, fogAt(p) * strength);
 }
 
 // The hyperboloid point (v, t), moved by the animation.

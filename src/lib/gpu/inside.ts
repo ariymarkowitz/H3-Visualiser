@@ -2,7 +2,8 @@ import { Camera } from '../core/camera'
 import type { DomainResult } from '../core/core'
 import type { Core } from '../core/wasm'
 import { lorentz } from '../math/h3-math'
-import { minv, mmul, mnormalize, type CMat } from '../math/math'
+import { minv, mmul, mnormalize, unpackMatrix, type CMat } from '../math/math'
+import { pinched, scrolled } from './camera'
 import { AXIS_COLOR, column, compose, negated, plus, product, readFaces, times, type Face, type Matrix, type Point } from './faces'
 import { MOST_SIGNS, signTexture } from './signs'
 import insideCode from './inside.wgsl?raw'
@@ -238,11 +239,12 @@ export class InsideView {
     const cross = (a: Point, b: Point) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0], 0]
     const side = cross(Math.abs(back[2]) < 0.9 ? [0, 0, 1, 0] : [0, 1, 0, 0], back)
     const right = times(side, 1 / Math.hypot(...side))
-    this.#pose = compose([...right, ...cross(back, right), ...back, 0, 0, 0, 1], InsideView.#shift([0.18, 0.24, 0.8]))
+    const middle = [...right, ...cross(back, right), ...back, 0, 0, 0, 1]
+    this.#pose = compose(middle, InsideView.#shift([0.18, 0.24, 0.8]))
     this.#velocity = [0, 0, 0]
     this.#enter()
     // The middle is never walled off.
-    if (!this.#avoidWalls()) this.#pose = [...right, ...cross(back, right), ...back, 0, 0, 0, 1]
+    if (!this.#avoidWalls()) this.#pose = middle
   }
 
   // Nothing is shown unless the domain has what is needed for this. If `drag` is the same as last time, the
@@ -252,8 +254,7 @@ export class InsideView {
     this.#dirty = true
     const inside = domain?.inside
     if (!inside) return
-    const b = domain.base
-    const base = [0, 2, 4, 6].map(i => ({ re: b[i], im: b[i + 1] })) as CMat
+    const base = unpackMatrix(domain.base)
     this.#faces = readFaces(domain)
     const walls = new Float64Array(inside.walls)
     this.#walls = Array.from({ length: walls.length / 4 }, (_, i) => [...walls.subarray(4 * i, 4 * i + 4)])
@@ -385,8 +386,8 @@ export class InsideView {
   #pipeline(samples: number) {
     const unfinished = this.#reach > 0
     const key = `${samples} ${unfinished} ${this.#many}`
-    let pipeline = this.#pipelines.get(key)
-    if (!pipeline) this.#pipelines.set(key, (pipeline = this.#device.createRenderPipeline(this.#describePipeline(samples, unfinished, this.#many))))
+    const pipeline = this.#pipelines.get(key) ?? this.#device.createRenderPipeline(this.#describePipeline(samples, unfinished, this.#many))
+    this.#pipelines.set(key, pipeline)
     return pipeline
   }
 
@@ -395,10 +396,11 @@ export class InsideView {
   #draw(colors: Colors, scale: number, samples: number, strip?: number): GPUCommandEncoder {
     const encoder = this.#device.createCommandEncoder()
     const [r, g, b] = colors.background
-    const clearValue = { r, g, b, a: 1 }
+    const begin = (texture: GPUTexture, loadOp: GPULoadOp = 'clear') => encoder.beginRenderPass({
+      colorAttachments: [{ view: texture.createView(), clearValue: { r, g, b, a: 1 }, loadOp, storeOp: 'store' }],
+    })
     if (!this.#bindings) {
-      const canvas = { view: this.#context.getCurrentTexture().createView(), clearValue, loadOp: 'clear' as const, storeOp: 'store' as const }
-      encoder.beginRenderPass({ colorAttachments: [canvas] }).end()
+      begin(this.#context.getCurrentTexture()).end()
       return encoder
     }
 
@@ -418,16 +420,15 @@ export class InsideView {
     f.set(this.#signs, 20)
     const camera = this.#camera.move(this.#pose)
     const [frameBuffer, , , , exits, steps, nearby] = this.#buffers
-    this.#device.queue.writeBuffer(frameBuffer, 0, camera.frame)
-    this.#device.queue.writeBuffer(exits, 0, camera.exits)
-    this.#device.queue.writeBuffer(steps, 0, camera.steps)
-    this.#device.queue.writeBuffer(nearby, 0, camera.ranges)
-    this.#device.queue.writeBuffer(nearby, 4 * camera.start, camera.lists)
-    this.#device.queue.writeBuffer(this.#uniform, 0, f)
+    const { queue } = this.#device
+    queue.writeBuffer(frameBuffer, 0, camera.frame)
+    queue.writeBuffer(exits, 0, camera.exits)
+    queue.writeBuffer(steps, 0, camera.steps)
+    queue.writeBuffer(nearby, 0, camera.ranges)
+    queue.writeBuffer(nearby, 4 * camera.start, camera.lists)
+    queue.writeBuffer(this.#uniform, 0, f)
 
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [{ view: picture.texture.createView(), clearValue, loadOp: strip === undefined ? 'clear' : 'load', storeOp: 'store' }],
-    })
+    const pass = begin(picture.texture, strip === undefined ? 'clear' : 'load')
     pass.setViewport(0, 0, width, height, 0, 1)
     if (strip !== undefined) {
       const [top, bottom] = [strip, strip + 1].map(i => Math.round((height * i) / this.#strips))
@@ -440,8 +441,7 @@ export class InsideView {
     // The one from while it was moving stays until there is a whole picture to take its place.
     if (strip !== undefined && samples < STILL_SAMPLES && strip < this.#strips - 1) return encoder
 
-    const canvas = { view: this.#context.getCurrentTexture().createView(), clearValue, loadOp: 'clear' as const, storeOp: 'store' as const }
-    const show = encoder.beginRenderPass({ colorAttachments: [canvas] })
+    const show = begin(this.#context.getCurrentTexture())
     show.setPipeline(this.#showPipeline)
     show.setBindGroup(0, picture.bindings)
     show.draw(3)
@@ -603,8 +603,7 @@ export class InsideView {
     const other = [...this.#pointers].find(([id]) => id !== e.pointerId)?.[1]
     this.#pointers.set(e.pointerId, now)
     if (other) {
-      const gap = (p: { x: number; y: number }) => Math.max(Math.hypot(p.x - other.x, p.y - other.y), 1)
-      this.#travel([0, 0, -Math.log(gap(now) / gap(last))])
+      this.#travel([0, 0, Math.log(pinched(last, now, other))])
     } else {
       this.#turn(now.x - last.x, now.y - last.y)
     }
@@ -617,7 +616,6 @@ export class InsideView {
   #wheel = (e: WheelEvent) => {
     if (!this.enabled) return
     e.preventDefault()
-    const pixels = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 * e.deltaY : e.deltaY
-    this.#travel([0, 0, Math.min(Math.max(pixels, -120), 120) * (e.ctrlKey ? 0.01 : 0.002)])
+    this.#travel([0, 0, scrolled(e)])
   }
 }

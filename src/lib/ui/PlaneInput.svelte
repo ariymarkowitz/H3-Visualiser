@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { getTheme, type Theme } from '../../style/themes/themes.svelte'
+  import { getTheme } from '../../style/themes/themes.svelte'
   import { cadd, cEqualOpt, cequal, complex, cnormsq, crmul, csub, type Complex } from '../math/math'
   import { useAnimationTimer } from '../utils/useAnimationTimer.svelte'
   import { useDrag } from '../utils/useDrag.svelte'
@@ -20,11 +20,11 @@
 
   let { value, onchange, plot, message }: Props = $props()
 
-  let width: number = $state(0)
-  let height: number = $state(0)
+  let width = $state(0)
+  let height = $state(0)
 
-  let pos: Complex = $state(complex(0))
-  let target: Complex = $state(complex(0))
+  let pos = $state(complex(0))
+  let target = $state(complex(0))
 
   let canvas: HTMLCanvasElement
 
@@ -43,11 +43,7 @@
     read: () => value,
     write: v => { if (v !== undefined) onchange?.(v) },
     equal: cEqualOpt,
-    sync: v => {
-      const c = v ?? complex(0)
-      pos = c
-      target = c
-    },
+    sync: v => pos = target = v ?? complex(0),
   })
 
   // Exponential decay constant for pos -> target interpolation (ms).
@@ -57,14 +53,14 @@
   // How opaque the shading of the plot is, out of 255.
   const SHADE = 60
 
-  function worldToScreen(c: Complex, width: number, height: number) {
+  function worldToScreen(c: Complex) {
     return {
       x: ((c.re + RANGE) / (2 * RANGE)) * width,
       y: height - ((c.im + RANGE) / (2 * RANGE)) * height,
     }
   }
 
-  function screenToWorld(x: number, y: number, width: number, height: number): Complex {
+  function screenToWorld(x: number, y: number): Complex {
     return complex(
       (x / width) * 2 * RANGE - RANGE,
       ((height - y) / height) * 2 * RANGE - RANGE,
@@ -88,10 +84,6 @@
     if (!cequal(pos, target)) anim.start()
   })
 
-  $effect(() => {
-    draw(canvas, width, height, pos, getTheme(), shading)
-  })
-
   // The plot as a picture, with a pixel for each of its points.
   const shading = $derived.by(() => {
     if (!plot) return undefined
@@ -108,9 +100,10 @@
     return picture
   })
 
-  function draw(canvas: HTMLCanvasElement, width: number, height: number, pos: Complex, theme: Theme, shading: OffscreenCanvas | undefined) {
+  $effect(() => {
     const ctx = canvas.getContext('2d')
     if (!ctx) return
+    const { ui } = getTheme()
 
     ctx.clearRect(0, 0, width, height)
 
@@ -121,11 +114,11 @@
     }
 
     // Draw axes
-    const origin = worldToScreen(complex(0, 0), width, height)
+    const origin = worldToScreen(complex(0))
 
     ctx.beginPath()
-    ctx.strokeStyle = theme.ui.lightBorder
-    ctx.lineWidth = 1 * window.devicePixelRatio
+    ctx.strokeStyle = ui.lightBorder
+    ctx.lineWidth = window.devicePixelRatio
 
     // X axis
     ctx.moveTo(0, origin.y)
@@ -137,12 +130,12 @@
     ctx.stroke()
 
     // Draw dot
-    const screen = worldToScreen(pos, width, height)
+    const screen = worldToScreen(pos)
     ctx.beginPath()
-    ctx.fillStyle = theme.ui.textColor
+    ctx.fillStyle = ui.textColor
     ctx.arc(screen.x, screen.y, 3 * window.devicePixelRatio, 0, 2 * Math.PI)
     ctx.fill()
-  }
+  })
 
   const shift = useShiftKey()
   const drag = useDrag<{ startValue: Complex }>({
@@ -156,7 +149,7 @@
     const rect = canvas.getBoundingClientRect()
     const x = (mouse.x - rect.left) * window.devicePixelRatio
     const y = (mouse.y - rect.top) * window.devicePixelRatio
-    return screenToWorld(x, y, canvas.width, canvas.height)
+    return screenToWorld(x, y)
   })
 
   // Follow the larger-magnitude axis when shift is held.
@@ -187,10 +180,10 @@
 </script>
 
 <div class="plane-input">
-<canvas class="plane-input-canvas" bind:this={canvas} onmousedown={drag.start}></canvas>
-{#if message}
-  <div class="message" role="status">{message}</div>
-{/if}
+  <canvas bind:this={canvas} onmousedown={drag.start}></canvas>
+  {#if message}
+    <div class="message" role="status">{message}</div>
+  {/if}
 </div>
 
 <style>
@@ -200,7 +193,7 @@
     height: var(--plane-size);
     border: 2px solid var(--ui-thickBorder);
   }
-  .plane-input-canvas {
+  canvas {
     width: 100%;
     height: 100%;
     cursor: crosshair;

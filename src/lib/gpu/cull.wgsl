@@ -137,7 +137,7 @@ fn cullNodes(@builtin(global_invocation_id) id: vec3u) {
   if (offScreen(clip, clip)) { return; }
   let held = nodeHeld(i);
   if (!nodeShown(p) && !held) { return; }
-  let radius = 1.7 * drawnRadius(p);
+  let radius = NODE * drawnRadius(p);
   let seen = 1.0 - covered(onScreen(clip) - radius - 1.0, onScreen(clip) + radius + 1.0);
   if (seen < BARELY_SEEN && !held) { return; }
   let last = arrayLength(&draws) - 1u;

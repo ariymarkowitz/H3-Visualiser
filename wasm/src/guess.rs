@@ -27,19 +27,20 @@
 
 use crate::math::*;
 
+// The order matches core.worker.ts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Guess {
     GeometricallyFinite,
     SinglyDegenerate,
     DoublyDegenerate,
-    /// The only end is degenerate, so the limit set is the whole sphere.
-    OneDegenerateEnd,
     /// Geometrically infinite, and the limit set is the whole sphere.
     FullLimitSet,
     /// Geometrically infinite, and the limit set isn't the whole sphere.
     PartLimitSet,
     /// Geometrically infinite, with nothing else clear.
     GeometricallyInfinite,
+    /// The only end is degenerate, so the limit set is the whole sphere.
+    OneDegenerateEnd,
 }
 
 impl Guess {
@@ -62,19 +63,24 @@ const PAIR_STEPS: usize = 7;
 
 type Triple = [C; 3];
 
-fn size(z: C) -> f64 {
-    z.norm_sq().sqrt()
-}
-
 fn swapped(t: &Triple, i: usize) -> C {
     t[(i + 1) % 3] * t[(i + 2) % 3] - t[i]
+}
+
+/// Whether the commutator is parabolic with trace -2. If the group is free and discrete, it is a punctured torus group.
+pub fn has_cusp_between(a: &Approx, b: &Approx) -> bool {
+    let commutator = a.commutator(b);
+    (commutator.m.trace() + c(2.0, 0.0)).size() <= 1e-8 + 2.0 * commutator.err
+}
+
+fn is_rotation(trace: &C) -> bool {
+    trace.im.abs() < 1e-9 && trace.re.abs() < 2.0 - 1e-9
 }
 
 /// The number of ends of a punctured torus group that look degenerate. None if it
 /// isn't such a group, or can't be a discrete one, or there is too much error to tell.
 pub fn degenerate_ends(a: &Approx, b: &Approx) -> Option<usize> {
-    let commutator = a.mul(b).mul(&a.inv()).mul(&b.inv());
-    if !(size(commutator.m.trace() + c(2.0, 0.0)) <= 1e-8 + 2.0 * commutator.err) {
+    if !has_cusp_between(a, b) {
         return None;
     }
     let ab = a.mul(b);
@@ -83,10 +89,10 @@ pub fn degenerate_ends(a: &Approx, b: &Approx) -> Option<usize> {
     // far along a path to a degenerate end, and the way back would look like another.
     let mut t: Triple = [a.m.trace(), b.m.trace(), ab.m.trace()];
     for _ in 0..200 {
-        if t.iter().all(|&z| size(z) <= SMALL) {
+        if t.iter().all(|&z| z.size() <= SMALL) {
             break;
         }
-        let gain = |i: usize| size(swapped(&t, i)) - size(t[i]);
+        let gain = |i: usize| swapped(&t, i).size() - t[i].size();
         let i = (0..3).min_by(|&i, &j| gain(i).total_cmp(&gain(j))).unwrap();
         if gain(i) > -1e-9 {
             break;
@@ -102,13 +108,12 @@ pub fn degenerate_ends(a: &Approx, b: &Approx) -> Option<usize> {
 /// can't be a free discrete one, or there is too much error to tell.
 pub fn has_degenerate_end(a: &Approx, b: &Approx) -> Option<bool> {
     let ab = a.mul(b);
-    let is_rotation = |z: &C| z.im.abs() < 1e-9 && z.re.abs() < 2.0 - 1e-9;
     // The traces of a, b and ab, and those of other pairs of generators, until two are parabolic.
     let mut err = 2.0 * a.err.max(b.err).max(ab.err);
     let mut triples: Vec<(Triple, usize)> = vec![([a.m.trace(), b.m.trace(), ab.m.trace()], 3)];
     let mut found = None;
     for _ in 0..=PAIR_STEPS {
-        let is_parabolic = |t: C| size(t - c(2.0, 0.0)).min(size(t + c(2.0, 0.0))) <= 1e-9 + err;
+        let is_parabolic = |t: C| (t - c(2.0, 0.0)).size().min((t + c(2.0, 0.0)).size()) <= 1e-9 + err;
         found = triples.iter().find_map(|(t, _)| {
             let i = (0..3).find(|&i| is_parabolic(t[(i + 1) % 3]) && is_parabolic(t[(i + 2) % 3]))?;
             let sign = if t[(i + 1) % 3].re * t[(i + 2) % 3].re < 0.0 { -1.0 } else { 1.0 };
@@ -130,16 +135,16 @@ pub fn has_degenerate_end(a: &Approx, b: &Approx) -> Option<bool> {
     // With both traces 2, that of the product is 2 + z.
     let z = found? - c(2.0, 0.0);
     // They commute, or one is a power of the other.
-    if size(z) < 1e-6 {
+    if z.size() < 1e-6 {
         return None;
     }
     // The curves with traces 2, 2 + z and 2 - z. The first one is only swapped once.
-    let mut t = [c(0.0, 0.0), z.scale(-1.0).sqrt(), z.sqrt()];
+    let mut t = [ZERO, z.scale(-1.0).sqrt(), z.sqrt()];
     t[0] = swapped(&t, 0);
     if t.iter().any(is_rotation) {
         return None;
     }
-    count_ends(t, vec![0], err / size(t[1]).min(1.0)).filter(|&ends| ends <= 1).map(|ends| ends == 1)
+    count_ends(t, vec![0], err / t[1].size().min(1.0)).filter(|&ends| ends <= 1).map(|ends| ends == 1)
 }
 
 /// How many paths of small traces go on from this triple, after these swaps. None if there can't be a free
@@ -158,10 +163,10 @@ fn count_ends(t: Triple, start: Vec<usize>, err: f64) -> Option<usize> {
             for i in (0..3).filter(|i| path.last() != Some(i)) {
                 let z = swapped(t, i);
                 // None of these curves can be a rotation or the identity.
-                if z.im.abs() < 1e-9 && z.re.abs() < 2.0 - 1e-9 {
+                if is_rotation(&z) {
                     return None;
                 }
-                if size(z) <= SMALL {
+                if z.size() <= SMALL {
                     let mut t = *t;
                     t[i] = z;
                     next.push((t, [&path[..], &[i]].concat()));
@@ -197,12 +202,9 @@ fn looks_full(half: f64, all: f64) -> Option<bool> {
 pub fn guess(gens: &[Approx], faces: &[(f64, V3)], is_open: bool) -> Option<Guess> {
     const POINTS: usize = 20_000;
     let (mut half, mut all) = (0, 0);
-    for i in 0..POINTS {
-        let z = 1.0 - (2 * i + 1) as f64 / POINTS as f64;
-        let (y, x) = (i as f64 * 2.399963229728653).sin_cos();
-        let r = (1.0 - z * z).sqrt();
-        let inside = |f: &(f64, V3)| f.0 - dot(f.1, [r * x, r * y, z]) >= 1.0;
-        let (near, far) = faces.split_at(faces.len() / 2);
+    let (near, far) = faces.split_at(faces.len() / 2);
+    for p in spiral(POINTS) {
+        let inside = |f: &(f64, V3)| f.0 - dot(f.1, p) >= 1.0;
         if near.iter().all(inside) {
             half += 1;
             all += far.iter().all(inside) as usize;

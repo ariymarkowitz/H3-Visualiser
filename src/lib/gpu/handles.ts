@@ -1,19 +1,14 @@
 import { ballImage, rotationBetween, rotationAbout, translationTo } from '../math/h3-math'
-import { complex, minv, mmul, mnormalize, vadd, vcross, vdot, vnorm, vnormalize, vrmul, type CMat, type Complex, type Vec3 } from '../math/math'
-import { TAN_HALF_FOV, type OrbitCamera } from './camera'
+import { complex, mequal, minv, mmul, mnormalize, vadd, vcross, vdot, vnorm, vnormalize, vrmul, type CMat, type Vec3 } from '../math/math'
+import { gap, TAN_HALF_FOV, type OrbitCamera, type Point } from './camera'
 
 // A vertex next to the one at the origin, or the edge between them. The vertex is where this
 // isometry, or its inverse, takes the origin.
-export interface Handle {
+interface Handle {
   isometry: number
   inverse: boolean
   // Dragging the vertex moves it, and dragging the edge rolls it.
   part: 'vertex' | 'edge'
-}
-
-interface Point {
-  x: number
-  y: number
 }
 
 interface Drag {
@@ -48,11 +43,9 @@ const DECIMALS = 1e4
 
 const CURSORS = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize']
 
-const gap = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
 const round = (x: number) => Math.round(x * DECIMALS) / DECIMALS || 0
 const rounded = (m: CMat) => m.map(z => complex(round(z.re), round(z.im))) as CMat
 const copy = (m: CMat) => m.map(({ re, im }) => complex(re, im)) as CMat
-const equal = (a: CMat, b: CMat) => a.every((z: Complex, i) => z.re === b[i].re && z.im === b[i].im)
 
 // Changes the generators by dragging the vertices next to the origin, and the edges to them.
 //
@@ -107,7 +100,7 @@ export class Handles {
     this.#gens = gens.map(copy)
     // Something else changed it.
     const drag = this.#drag
-    if (drag && !(gens.length === drag.gens.length && equal(gens[drag.handle.isometry], drag.last ?? drag.gens[drag.handle.isometry]))) {
+    if (drag && !(gens.length === drag.gens.length && mequal(gens[drag.handle.isometry], drag.last ?? drag.gens[drag.handle.isometry]))) {
       this.#drag = undefined
     }
   }

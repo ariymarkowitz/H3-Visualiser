@@ -2,7 +2,7 @@
   import type { Snippet } from 'svelte'
   import type { DomainStyle, LimitSetColor, LimitSetVisibility, RGB, Status } from './gpu/renderer'
 
-  export type RendererProps = {
+  type RendererProps = {
     depth: number
     gens: CMat[]
     // For each isometry in gens, the colors of it and its inverse.

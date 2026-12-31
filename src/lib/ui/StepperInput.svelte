@@ -52,59 +52,9 @@
   .number-input {
     display: flex;
     width: 100%;
-    flex-direction: row;
 
     input[type='text'] {
       border-radius: 4px 0 0 4px;
-    }
-
-    i {
-      position: absolute;
-      top: 50%;
-      left: 50%;
-    }
-  }
-
-  .number-input-up {
-    flex: 1;
-    border: 1px solid var(--ui-border);
-    border-left: none;
-
-    border-radius: 0 4px 0 0;
-
-    position: relative;
-
-    i {
-      border-width: 0 0.3em 0.3em;
-      border-color: transparent transparent var(--ui-border);
-      border-style: solid;
-      margin: -0.2em 0 0 -0.3em;
-    }
-
-    &:hover i {
-      border-color: transparent transparent var(--ui-focusBorder);
-    }
-  }
-
-  .number-input-down {
-    flex: 1;
-    border: 1px solid var(--ui-border);
-    border-left: none;
-    border-top: none;
-
-    border-radius: 0 0 4px 0;
-
-    position: relative;
-
-    i {
-      border-width: 0.3em 0.3em 0;
-      border-color: var(--ui-border) transparent transparent;
-      border-style: solid;
-      margin: -0.1em 0 0 -0.3em;
-    }
-
-    &:hover i {
-      border-color: var(--ui-focusBorder) transparent transparent;
     }
   }
 
@@ -116,7 +66,45 @@
     flex-direction: column;
 
     button {
+      flex: 1;
+      position: relative;
       padding: 0;
+      border: 1px solid var(--ui-border);
+      border-left: none;
+    }
+
+    /* A triangle. */
+    i {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      border: 0.3em solid transparent;
+      color: var(--ui-border);
+    }
+
+    button:hover i {
+      color: var(--ui-focusBorder);
+    }
+
+    .number-input-up {
+      border-radius: 0 4px 0 0;
+
+      i {
+        border-top-width: 0;
+        border-bottom-color: currentColor;
+        margin: -0.2em 0 0 -0.3em;
+      }
+    }
+
+    .number-input-down {
+      border-top: none;
+      border-radius: 0 0 4px 0;
+
+      i {
+        border-bottom-width: 0;
+        border-top-color: currentColor;
+        margin: -0.1em 0 0 -0.3em;
+      }
     }
   }
 </style>

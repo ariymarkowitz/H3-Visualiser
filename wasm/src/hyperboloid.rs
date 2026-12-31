@@ -33,11 +33,9 @@ pub fn space(p: Point) -> V3 {
 pub fn point(v: V3, t: f64) -> Point {
     [v[0], v[1], v[2], t]
 }
-pub fn length(v: V3) -> f64 {
-    dot(v, v).sqrt()
-}
-pub fn unit_vector(v: V3) -> V3 {
-    scale(v, 1.0 / length(v))
+/// The square of how far apart they are, as plain vectors.
+pub fn difference_sq(a: Point, b: Point) -> f64 {
+    plus(a, b, -1.0).iter().map(|x| x * x).sum()
 }
 /// Scales a vector inside the light cone to a point.
 pub fn on_hyperboloid(p: Point) -> Point {

@@ -46,10 +46,6 @@ const COLOR_UNIT = 1.0 / 64.0;
 // Only the colors of this many points are added up for a texel, so as not to overflow.
 const MAX_COLORS = 1u << 22u;
 
-fn cmul(a: vec2f, b: vec2f) -> vec2f {
-  return vec2f(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
-}
-
 fn random(state: ptr<function, u32>) -> f32 {
   *state = *state * 747796405u + 2891336453u;
   let x = ((*state >> ((*state >> 28u) + 4u)) ^ *state) * 277803737u;
@@ -142,23 +138,11 @@ fn walk(@builtin(global_invocation_id) id: vec3u) {
 struct Counted { count: u32, r: u32, g: u32, b: u32 }
 @group(0) @binding(3) var<storage, read> counted: array<Counted>;
 
-struct FaceVarying {
-  @builtin(position) position: vec4f,
-  @location(0) uv: vec2f,
-  @location(1) @interpolate(flat) face: u32,
-}
-
-@vertex
-fn faceVertex(@builtin(vertex_index) i: u32, @builtin(instance_index) face: u32) -> FaceVarying {
-  let p = vec2f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0);
-  return FaceVarying(vec4f(p, 0.0, 1.0), vec2f(p.x, -p.y), face);
-}
-
 // How dense it has to be to look mostly solid, where 1 would be evenly spread.
 const SOLID = 0.03;
 
 @fragment
-fn faceFragment(in: FaceVarying) -> @location(0) vec4f {
+fn faceFragment(in: CubeVarying) -> @location(0) vec4f {
   let at = vec2u(in.position.xy);
   // Averaged with the texels around it, so that thin strands are easier to see and there is
   // less noise.
@@ -180,9 +164,6 @@ fn faceFragment(in: FaceVarying) -> @location(0) vec4f {
   // The root shows the places that are rarely reached too, though faintly.
   let alpha = 1.0 - exp(-sqrt(count / (texels * density.total * area * SOLID)));
   var color = density.foreground;
-  if (density.colored != 0u) {
-    let light = exp(-colors.rgb / colors.a * COLOR_UNIT);
-    color = select(1.055 * pow(light, vec3f(1.0 / 2.4)) - 0.055, 12.92 * light, light <= vec3f(0.0031308));
-  }
+  if (density.colored != 0u) { color = fromLogs(-colors.rgb / colors.a * COLOR_UNIT); }
   return vec4f(color * alpha, alpha);
 }

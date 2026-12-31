@@ -1,6 +1,6 @@
 import { CoreWorker, packMatrices, type DomainRequest, type DomainResult, type MoveRequest, type MoveResult, type TreeRequest, type TreeResult } from '../core/core'
 import { lorentz } from '../math/h3-math'
-import { cequal, cnormsq, mId, minv, mmul, mnormalize, mpow, type CMat, type Vec3 } from '../math/math'
+import { cnormsq, mequal, mId, minv, mmul, mnormalize, mpow, packMatrix, unpackMatrix, type CMat, type Vec3 } from '../math/math'
 import { OrbitCamera, TAN_HALF_FOV } from './camera'
 import { gluingSymbols, readFaces, symbolShapes, times, UNFINISHED_COLOR, type Face } from './faces'
 import { loadCore, type Core } from '../core/wasm'
@@ -49,23 +49,14 @@ export interface Place {
   insideSpeed: { scale: number; time: number }
 }
 
-export interface Status {
+export interface Status extends Pick<DomainResult, 'proof' | 'imprecise' | 'type' | 'guess'> {
   edges: number
   truncated: boolean
   faces: number
   // Whether the group was shown to be discrete, by finding its Dirichlet domain.
   discrete: boolean
-  // Why it isn't discrete, if that was shown.
-  proof: DomainResult['proof']
-  // Whether there is too much rounding error to tell anything.
-  imprecise: boolean
-  // What kind of group it is, if it is discrete.
-  type: DomainResult['type']
-  // What kind of group it looks like, if that can't be shown.
-  guess: DomainResult['guess']
   // Whether there are faces to show, even if only of an approximate domain.
   outlined: boolean
-  fullSphere: boolean
 }
 
 // The log of the amount of light in each channel of an sRGB color. No paint is perfectly
@@ -153,10 +144,16 @@ const DENSITY_FLOATS = 24
 const DOMAIN_RINGS = 12
 const DOMAIN_OPACITY = 0.13
 const COLORED_OPACITY = 0.2
-// Of the parts of a colored domain that would change if more faces were found.
 const SYMBOL_FLOATS = 20
 // 6 for each cell in domain.wgsl.
 const SYMBOL_VERTICES = 6 * 8 * 8
+
+// The parts of a domain that are given to the GPU.
+const DOMAIN_PARTS = ['steps', 'points', 'words', 'cancellations', 'grid', 'letters', 'outline', 'openings', 'cuts'] as const
+type DomainBuffers = Record<typeof DOMAIN_PARTS[number], GPUBuffer>
+
+// Where the limit set is drawn from.
+type Source = 'exact' | 'stored' | 'density'
 
 export class Renderer {
   camera: OrbitCamera
@@ -192,10 +189,9 @@ export class Renderer {
   #edgePipelines: GPURenderPipeline[]
   #nodePipelines: GPURenderPipeline[]
   #axisPipeline: GPURenderPipeline
-  #limitPipeline: GPURenderPipeline
+  #limitPipelines: Record<Source, GPURenderPipeline>
   #storePipeline: GPURenderPipeline
-  #storedPipeline: GPURenderPipeline
-  #densityPipelines: { walk: GPUComputePipeline; faces: GPURenderPipeline; draw: GPURenderPipeline }
+  #densityPipelines: { walk: GPUComputePipeline; faces: GPURenderPipeline }
   #domainLayout: GPUBindGroupLayout
   #domainPipelines: { lines: GPURenderPipeline; faces: GPURenderPipeline[]; symbols: GPURenderPipeline[]; openings: GPURenderPipeline[] }
   #spherePipeline: GPURenderPipeline
@@ -212,7 +208,7 @@ export class Renderer {
   #shapes: GPUTexture
   #shapeSampler: GPUSampler
   // Remade for each domain.
-  #domainBuffers: GPUBuffer[] = []
+  #domainBuffers: DomainBuffers | undefined
   #axisBindings: { frame: GPUBindGroup; axes: GPUBindGroup }
   #targets:
     | { color: GPUTexture; depth: GPUTexture; front: GPUTexture; back: GPUTexture; sides: { back: GPUBindGroup; front: GPUBindGroup }; cover: { buffer: GPUBuffer; find: GPUBindGroup; use: GPUBindGroup } }
@@ -325,146 +321,82 @@ export class Renderer {
     const density = module(densityCode)
 
     // Explicit, as each entry point uses only some of the buffers.
-    this.#cullLayout = device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        ...[1, 2].map(binding => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' as const } })),
-        ...[3, 4, 5].map(binding => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' as const } })),
-      ],
-    })
+    const layout = (visibility: number, ...entries: Omit<GPUBindGroupLayoutEntry, 'binding' | 'visibility'>[]) =>
+      device.createBindGroupLayout({ entries: entries.map((entry, binding) => ({ binding, visibility, ...entry })) })
+    const uniforms = { buffer: { type: 'uniform' as const } }
+    const read = { buffer: { type: 'read-only-storage' as const } }
+    const write = { buffer: { type: 'storage' as const } }
+    const { COMPUTE, VERTEX, FRAGMENT } = GPUShaderStage
+    this.#cullLayout = layout(COMPUTE, uniforms, read, read, write, write, write)
     this.#coverLayouts = {
-      find: device.createBindGroupLayout({
-        entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: {} },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: {} },
-        ],
-      }),
-      use: device.createBindGroupLayout({
-        entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }],
-      }),
+      find: layout(COMPUTE, uniforms, { texture: {} }, uniforms, write, { sampler: {} }),
+      use: layout(COMPUTE, read),
     }
-    const coverLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#coverLayouts.find] })
-    this.#coverPipelines = TILES.map((SIZE, i) =>
-      device.createComputePipeline({
-        layout: coverLayout,
-        compute: i === 0 ? { module: cover, entryPoint: 'smallest' } : { module: cover, entryPoint: 'larger', constants: { SIZE } },
-      }))
-    const cullPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#cullLayout, this.#coverLayouts.use] })
-    const compute = (entryPoint: string) =>
-      device.createComputePipeline({ layout: cullPipelineLayout, compute: { module: cull, entryPoint } })
-    this.#cullEdges = compute('cullEdges')
-    this.#cullNodes = compute('cullNodes')
+    this.#domainLayout = layout(VERTEX | FRAGMENT, uniforms, uniforms, read, read, read, { texture: { viewDimension: '2d-array' } }, { sampler: {} }, read, read)
 
-    const treePipeline = (vertex: string, fragment: string, constants = {}, soft = false) =>
+    const compute = (module: GPUShaderModule, entryPoint: string, bindGroupLayouts: GPUBindGroupLayout[], constants = {}) =>
+      device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts }), compute: { module, entryPoint, constants } })
+    this.#coverPipelines = TILES.map((SIZE, i) => compute(cover, i === 0 ? 'smallest' : 'larger', [this.#coverLayouts.find], { SIZE }))
+    this.#cullEdges = compute(cull, 'cullEdges', [this.#cullLayout, this.#coverLayouts.use])
+    this.#cullNodes = compute(cull, 'cullNodes', [this.#cullLayout, this.#coverLayouts.use])
+
+    // Draws the limit set to a texture, or to one for each side of the sphere.
+    const limitPipeline = (module: GPUShaderModule, vertex: string, fragment: string, textures: number) =>
       device.createRenderPipeline({
         layout: 'auto',
-        vertex: { module: tree, entryPoint: vertex, constants },
-        fragment: { module: tree, entryPoint: fragment, targets: [{ format }] },
-        primitive: { topology: 'triangle-strip' },
-        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
-        multisample: { count: SAMPLES, alphaToCoverageEnabled: soft },
+        vertex: { module, entryPoint: vertex },
+        fragment: { module, entryPoint: fragment, targets: Array(textures).fill({ format: LIMIT_FORMAT }) },
       })
-    this.#edgePipelines = LEVELS.map(([SEGMENTS, PIECES]) => treePipeline('edgeVertex', 'edgeFragment', { SEGMENTS, PIECES }))
-    this.#nodePipelines = [treePipeline('smallNodeVertex', 'smallNodeFragment'), treePipeline('nodeVertex', 'nodeFragment', {}, true)]
-    this.#axisPipeline = treePipeline('axisVertex', 'axisFragment')
-
-    this.#limitPipeline = device.createRenderPipeline({
-      layout: 'auto',
-      vertex: { module: limit, entryPoint: 'vertex' },
-      fragment: { module: limit, entryPoint: 'fragment', targets: [{ format: LIMIT_FORMAT }, { format: LIMIT_FORMAT }] },
-    })
-    this.#storePipeline = device.createRenderPipeline({
-      layout: 'auto',
-      vertex: { module: limit, entryPoint: 'storeVertex' },
-      fragment: { module: limit, entryPoint: 'storeFragment', targets: [{ format: LIMIT_FORMAT }] },
-    })
-    this.#storedPipeline = device.createRenderPipeline({
-      layout: 'auto',
-      vertex: { module: limit, entryPoint: 'vertex' },
-      fragment: { module: limit, entryPoint: 'storedFragment', targets: [{ format: LIMIT_FORMAT }, { format: LIMIT_FORMAT }] },
-    })
+    this.#limitPipelines = {
+      exact: limitPipeline(limit, 'screenVertex', 'fragment', 2),
+      stored: limitPipeline(limit, 'screenVertex', 'storedFragment', 2),
+      density: limitPipeline(limit, 'screenVertex', 'densityFragment', 2),
+    }
+    this.#storePipeline = limitPipeline(limit, 'cubeVertex', 'storeFragment', 1)
     this.#densityPipelines = {
       walk: device.createComputePipeline({ layout: 'auto', compute: { module: density, entryPoint: 'walk' } }),
-      faces: device.createRenderPipeline({
-        layout: 'auto',
-        vertex: { module: density, entryPoint: 'faceVertex' },
-        fragment: { module: density, entryPoint: 'faceFragment', targets: [{ format: LIMIT_FORMAT }] },
-      }),
-      draw: device.createRenderPipeline({
-        layout: 'auto',
-        vertex: { module: limit, entryPoint: 'vertex' },
-        fragment: { module: limit, entryPoint: 'densityFragment', targets: [{ format: LIMIT_FORMAT }, { format: LIMIT_FORMAT }] },
-      }),
+      faces: limitPipeline(density, 'cubeVertex', 'faceFragment', 1),
     }
-    const over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
-    this.#spherePipeline = device.createRenderPipeline({
-      layout: 'auto',
-      vertex: { module: sphere, entryPoint: 'vertex' },
-      fragment: { module: sphere, entryPoint: 'fragment', targets: [{ format, blend: { color: over, alpha: over } }] },
-      depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'always' },
-      multisample: { count: SAMPLES },
-    })
 
-    this.#domainLayout = device.createBindGroupLayout({
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        ...[2, 3, 4].map(binding => ({ binding, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' as const } })),
-        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' } },
-        { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-        ...[7, 8].map(binding => ({ binding, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' as const } })),
-      ],
-    })
-    const domainPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#domainLayout] })
-    const face = (cullMode: GPUCullMode) =>
+    // Draws part of the picture. What is see-through is blended with what is behind it.
+    const over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
+    type Options = { constants?: Record<string, number>; seeThrough?: boolean; soft?: boolean; depthCompare?: GPUCompareFunction } & Partial<GPURenderPipelineDescriptor>
+    const pipeline = (module: GPUShaderModule, vertex: string, fragment: string, { constants, seeThrough = false, soft = false, depthCompare = 'less', ...rest }: Options) =>
       device.createRenderPipeline({
-        layout: domainPipelineLayout,
-        vertex: { module: domain, entryPoint: 'faceVertex', constants: { RINGS: DOMAIN_RINGS } },
-        fragment: { module: domain, entryPoint: 'faceFragment', targets: [{ format, blend: { color: over, alpha: over } }] },
-        primitive: { topology: 'triangle-strip', frontFace: 'cw', cullMode },
-        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'less' },
-        multisample: { count: SAMPLES },
+        layout: 'auto',
+        vertex: { module, entryPoint: vertex, constants },
+        fragment: { module, entryPoint: fragment, constants, targets: [{ format, blend: seeThrough ? { color: over, alpha: over } : undefined }] },
+        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: !seeThrough, depthCompare },
+        multisample: { count: SAMPLES, alphaToCoverageEnabled: soft },
+        ...rest,
       })
-    const symbol = (cullMode: GPUCullMode) =>
-      device.createRenderPipeline({
-        layout: domainPipelineLayout,
-        vertex: { module: domain, entryPoint: 'symbolVertex' },
-        fragment: { module: domain, entryPoint: 'symbolFragment', targets: [{ format, blend: { color: over, alpha: over } }] },
-        primitive: { cullMode },
-        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'less' },
-        multisample: { count: SAMPLES },
-      })
-    const opening = (FAR: number) =>
-      device.createRenderPipeline({
-        layout: domainPipelineLayout,
-        vertex: { module: domain, entryPoint: 'openingVertex' },
-        fragment: { module: domain, entryPoint: 'openingFragment', constants: { FAR }, targets: [{ format, blend: { color: over, alpha: over } }] },
-        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'always' },
-        multisample: { count: SAMPLES },
-      })
+    const strip = { topology: 'triangle-strip' as const }
+    this.#edgePipelines = LEVELS.map(([SEGMENTS, PIECES]) => pipeline(tree, 'edgeVertex', 'edgeFragment', { primitive: strip, constants: { SEGMENTS, PIECES } }))
+    this.#nodePipelines = [
+      pipeline(tree, 'smallNodeVertex', 'smallNodeFragment', { primitive: strip }),
+      pipeline(tree, 'nodeVertex', 'nodeFragment', { primitive: strip, soft: true }),
+    ]
+    this.#axisPipeline = pipeline(tree, 'axisVertex', 'axisFragment', { primitive: strip })
+    this.#spherePipeline = pipeline(sphere, 'screenVertex', 'fragment', { seeThrough: true, depthCompare: 'always' })
+    const domainLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#domainLayout] })
+    // The far side, then the near one, so they blend in the right order.
+    const sides = ['front', 'back'] as const
     this.#domainPipelines = {
-      lines: device.createRenderPipeline({
-        layout: domainPipelineLayout,
-        vertex: { module: domain, entryPoint: 'lineVertex' },
-        fragment: { module: domain, entryPoint: 'lineFragment', targets: [{ format }] },
-        primitive: { topology: 'triangle-strip' },
-        depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
-        multisample: { count: SAMPLES },
-      }),
-      // The far faces, then the near ones, so they blend in the right order.
-      faces: [face('front'), face('back')],
-      symbols: [symbol('front'), symbol('back')],
-      openings: [opening(1), opening(0)],
+      lines: pipeline(domain, 'lineVertex', 'lineFragment', { layout: domainLayout, primitive: strip }),
+      faces: sides.map(cullMode => pipeline(domain, 'faceVertex', 'faceFragment', {
+        layout: domainLayout, seeThrough: true, primitive: { ...strip, frontFace: 'cw', cullMode }, constants: { RINGS: DOMAIN_RINGS },
+      })),
+      symbols: sides.map(cullMode => pipeline(domain, 'symbolVertex', 'symbolFragment', { layout: domainLayout, seeThrough: true, primitive: { cullMode } })),
+      openings: [1, 0].map(FAR => pipeline(domain, 'screenVertex', 'openingFragment', {
+        layout: domainLayout, seeThrough: true, depthCompare: 'always', constants: { FAR },
+      })),
     }
     this.#shapes = symbolShapes(device)
     this.#shapeSampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8 })
 
     this.#axisBindings = {
-      frame: this.#bind(this.#axisPipeline, 0, { 0: this.#frameUniform }),
-      axes: this.#bind(this.#axisPipeline, 1, { 0: this.#axesUniform }),
+      frame: this.#bind(this.#axisPipeline, [this.#frameUniform]),
+      axes: this.#bind(this.#axisPipeline.getBindGroupLayout(1), [this.#axesUniform]),
     }
   }
 
@@ -591,7 +523,7 @@ export class Renderer {
   // frame. If there is no m, everything is put back.
   animate(m: CMat | undefined, t = 0) {
     const old = this.#animated
-    if (m !== old && !(m && old?.every((z, i) => cequal(z, m[i])))) {
+    if (m !== old && !(m && old && mequal(m, old))) {
       const part = (t: number) => mnormalize(mpow(m!, t))
       const between = !m ? 0 : stretch(part(0.5)) <= MAX_STRETCH ? 1 : 2
       this.#storeMoves = [mId(), ...Array.from({ length: between }, (_, i) => part((i + 1) / between))]
@@ -709,15 +641,23 @@ export class Renderer {
     return held.part === 'vertex' ? i + 1 : -(i + 1)
   }
 
-  #bind(pipeline: GPURenderPipeline | GPUComputePipeline, group: number, resources: Record<number, GPUBindingResource>): GPUBindGroup {
+  // The resources are in order, or by the numbers of their bindings.
+  #bind(to: GPURenderPipeline | GPUComputePipeline | GPUBindGroupLayout, resources: GPUBindingResource[] | Record<number, GPUBindingResource>): GPUBindGroup {
     return this.#device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(group),
+      layout: 'getBindGroupLayout' in to ? to.getBindGroupLayout(0) : to,
       entries: Object.entries(resources).map(([binding, resource]) => ({ binding: +binding, resource })),
     })
   }
 
   #storage(bytes: number): GPUBuffer {
     return this.#device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  }
+
+  // A binding can't be empty, so there is always some room.
+  #stored(data: ArrayBuffer | Float32Array<ArrayBuffer>): GPUBuffer {
+    const buffer = this.#storage(Math.max(data.byteLength, 4 * SYMBOL_FLOATS))
+    this.#device.queue.writeBuffer(buffer, 0, data)
+    return buffer
   }
 
   // Partial if there is more of it to come. If there are no edges, they are the same as before.
@@ -755,24 +695,18 @@ export class Renderer {
     this.#device.queue.writeBuffer(buffers.vertices, 0, vertexData)
     this.#device.queue.writeBuffer(buffers.edges, 0, edgeData)
 
-    const frame = { buffer: this.#frameUniform }
+    const frame = this.#frameUniform
     // Bound at their used size, which the shader reads as the array length. A binding can't be
     // empty, so if there is only the vertex in the middle, there is still room for an edge.
     const usedVertices = { buffer: buffers.vertices, size: 16 * vertices }
     const usedEdges = { buffer: buffers.edges, size: 8 * Math.max(edges, 1) }
-    const nodes = { buffer: buffers.nodes }
+    const { nodes, visible } = buffers
     const room = 4 * roomFor(Math.max(edges, 1))
     this.#treeBindings = {
-      cull: this.#device.createBindGroup({
-        layout: this.#cullLayout,
-        entries: [frame, usedVertices, usedEdges, { buffer: this.#draws }, { buffer: buffers.visible }, nodes].map((resource, binding) => ({
-          binding,
-          resource,
-        })),
-      }),
+      cull: this.#bind(this.#cullLayout, [frame, usedVertices, usedEdges, this.#draws, visible, nodes]),
       draw: [
-        ...this.#edgePipelines.map((p, i) => this.#bind(p, 0, { 0: frame, 1: usedVertices, 2: usedEdges, 3: { buffer: buffers.visible, offset: i * room, size: room } })),
-        ...this.#nodePipelines.map(p => this.#bind(p, 0, { 0: frame, 1: usedVertices, 3: nodes })),
+        ...this.#edgePipelines.map((p, i) => this.#bind(p, [frame, usedVertices, usedEdges, { buffer: visible, offset: i * room, size: room }])),
+        ...this.#nodePipelines.map(p => this.#bind(p, { 0: frame, 1: usedVertices, 3: nodes })),
       ],
     }
   }
@@ -786,32 +720,13 @@ export class Renderer {
     if (same) return
     // If it is too far wrong to guess the kind of group, it can be very slow to draw with.
     if (!result.complete && !result.proof && !result.guess) this.#scale = MIN_SCALE
-    for (const b of this.#domainBuffers) b.destroy()
-    // A binding can't be empty, so there is room for at least one of each.
-    this.#domainBuffers = [result.steps, result.points, result.words, result.cancellations, result.grid, result.letters, result.outline, result.openings, result.cuts].map(data => {
-      const buffer = this.#storage(Math.max(data.byteLength, 64))
-      this.#device.queue.writeBuffer(buffer, 0, data)
-      return buffer
-    })
-    const [steps, points, words, cancellations, grid, letters] = this.#domainBuffers
-    this.#limitBindings = this.#bind(this.#limitPipeline, 0, {
-      0: this.#frameUniform,
-      1: this.#limitUniform,
-      2: steps,
-      3: points,
-      6: words,
-      7: cancellations,
-      8: grid,
-    })
-    this.#storeBindings = this.#bind(this.#storePipeline, 0, {
-      0: this.#frameUniform,
-      1: this.#storeUniform,
-      2: steps,
-      3: points,
-      6: words,
-      7: cancellations,
-      8: grid,
-    })
+    for (const b of Object.values(this.#domainBuffers ?? {})) b.destroy()
+    const buffers = this.#domainBuffers = Object.fromEntries(DOMAIN_PARTS.map(name => [name, this.#stored(result[name])])) as DomainBuffers
+    const { steps, points, words, cancellations, grid, letters } = buffers
+    const bind = (pipeline: GPURenderPipeline, uniform: GPUBuffer) =>
+      this.#bind(pipeline, { 0: this.#frameUniform, 1: uniform, 2: steps, 3: points, 6: words, 7: cancellations, 8: grid })
+    this.#limitBindings = bind(this.#limitPipelines.exact, this.#limitUniform)
+    this.#storeBindings = bind(this.#storePipeline, this.#storeUniform)
     this.#walkBindings = undefined
     if (this.#dense) this.#setLetters({ buffer: letters, size: result.letters.byteLength })
     this.#clearStored()
@@ -861,23 +776,12 @@ export class Renderer {
       for (let i = 0; i < rims.length; i += 16) colors.push(...look.domain, 0)
     }
     for (const b of this.#paintBuffers) b.destroy()
-    this.#paintBuffers = [colors, symbols].map(data => {
-      const buffer = this.#storage(4 * Math.max(data.length, SYMBOL_FLOATS))
-      this.#device.queue.writeBuffer(buffer, 0, new Float32Array(data))
-      return buffer
-    })
-    const [outline, openings, cutBuffer] = this.#domainBuffers.slice(6)
+    this.#paintBuffers = [colors, symbols].map(data => this.#stored(new Float32Array(data)))
+    const { outline, openings, cuts: cutBuffer } = this.#domainBuffers!
     this.#paint = {
-      bindings: this.#device.createBindGroup({
-        layout: this.#domainLayout,
-        entries: [
-          ...[this.#frameUniform, this.#domainUniform, outline, ...this.#paintBuffers].map((buffer, binding) => ({ binding, resource: { buffer } })),
-          { binding: 5, resource: this.#shapes.createView({ dimension: '2d-array' }) },
-          { binding: 6, resource: this.#shapeSampler },
-          { binding: 7, resource: { buffer: openings } },
-          { binding: 8, resource: { buffer: cutBuffer } },
-        ],
-      }),
+      bindings: this.#bind(this.#domainLayout, [
+        this.#frameUniform, this.#domainUniform, outline, ...this.#paintBuffers, this.#shapes.createView({ dimension: '2d-array' }), this.#shapeSampler, openings, cutBuffer,
+      ]),
       symbols: symbols.length / SYMBOL_FLOATS,
       open: look.domainStyle === 'colored' && domain.unfinished > 0,
     }
@@ -890,23 +794,18 @@ export class Renderer {
   }
 
   #setLetters(letters: GPUBufferBinding) {
-    const { walk, faces, draw } = this.#densityPipelines
+    const { walk, faces } = this.#densityPipelines
     if (!this.#densityMap) {
       const counts = this.#storage(16 * 6 * DENSITY_SIZE ** 2)
       const texture = this.#cubeMap(DENSITY_SIZE)
       this.#densityMap = {
         counts,
         texture,
-        faces: this.#bind(faces, 0, { 1: this.#densityUniform, 3: counts }),
-        view: this.#bind(draw, 0, {
-          0: this.#frameUniform,
-          1: this.#limitUniform,
-          4: texture.createView({ dimension: 'cube' }),
-          5: this.#sampler,
-        }),
+        faces: this.#bind(faces, { 1: this.#densityUniform, 3: counts }),
+        view: this.#bindCube(this.#limitPipelines.density, texture),
       }
     }
-    this.#walkBindings = this.#bind(walk, 0, { 1: this.#densityUniform, 2: letters, 3: this.#densityMap.counts })
+    this.#walkBindings = this.#bind(walk, { 1: this.#densityUniform, 2: letters, 3: this.#densityMap.counts })
   }
 
   // Follows some more random words, and adds where they lead to the density map.
@@ -947,19 +846,24 @@ export class Renderer {
     })
   }
 
+  // For drawing the limit set from a cube map.
+  #bindCube(pipeline: GPURenderPipeline, texture: GPUTexture): GPUBindGroup {
+    return this.#bind(pipeline, { 0: this.#frameUniform, 1: this.#limitUniform, 4: texture.createView({ dimension: 'cube' }), 5: this.#sampler })
+  }
+
   #reportStatus() {
     if (!this.#tree || !this.#domain) return
+    const { faceCount, complete, proof, imprecise, type, guess, outline } = this.#domain
     this.onstatus?.({
       edges: this.#tree.edges,
       truncated: this.#tree.truncated,
-      faces: this.#domain.faceCount,
-      discrete: this.#domain.complete,
-      proof: this.#domain.proof,
-      imprecise: this.#domain.imprecise,
-      type: this.#domain.type,
-      guess: this.#domain.guess,
-      outlined: this.#domain.outline.byteLength > 0,
-      fullSphere: this.#domain.full,
+      faces: faceCount,
+      discrete: complete,
+      outlined: outline.byteLength > 0,
+      proof,
+      imprecise,
+      type,
+      guess,
     })
   }
 
@@ -984,17 +888,13 @@ export class Renderer {
       })
     const [front, back] = [0, 1].map(() => texture(LIMIT_FORMAT, GPUTextureUsage.TEXTURE_BINDING, 1))
     const side = (view: GPUTexture, look: GPUBuffer) =>
-      this.#bind(this.#spherePipeline, 0, { 0: this.#frameUniform, 1: view.createView(), 2: this.#sampler, 3: look })
+      this.#bind(this.#spherePipeline, [this.#frameUniform, view.createView(), this.#sampler, look])
     const cover = this.#storage(4 * TILES.reduce((sum, tile) => sum + Math.ceil(width / tile) * Math.ceil(height / tile), 0))
-    const entries = (...resources: GPUBindingResource[]) => resources.map((resource, binding) => ({ binding, resource }))
     return (this.#targets = {
       cover: {
         buffer: cover,
-        find: this.#device.createBindGroup({
-          layout: this.#coverLayouts.find,
-          entries: entries({ buffer: this.#frameUniform }, front.createView(), { buffer: this.#lookUniforms.front }, { buffer: cover }, this.#sampler),
-        }),
-        use: this.#device.createBindGroup({ layout: this.#coverLayouts.use, entries: entries({ buffer: cover }) }),
+        find: this.#bind(this.#coverLayouts.find, [this.#frameUniform, front.createView(), this.#lookUniforms.front, cover, this.#sampler]),
+        use: this.#bind(this.#coverLayouts.use, [cover]),
       },
       color: texture(navigator.gpu.getPreferredCanvasFormat(), 0, SAMPLES),
       depth: texture(DEPTH_FORMAT, 0, SAMPLES),
@@ -1049,15 +949,14 @@ export class Renderer {
 
   // The change of base point: the domain is moved by this to fit the group.
   get #base(): CMat {
-    const b = this.#domain!.base
-    return [0, 2, 4, 6].map(i => ({ re: b[i], im: b[i + 1] })) as CMat
+    return unpackMatrix(this.#domain!.base)
   }
 
   // Given the isometry taking the domain, or the store, to where it is drawn.
   #writeLimit(buffer: GPUBuffer, look: Look, domain: DomainResult, moved: CMat, scale: number) {
     const l = new Float32Array(LIMIT_FLOATS)
     const u = new Uint32Array(l.buffer)
-    l.set(minv(moved).flatMap(z => [z.re, z.im]), 0)
+    l.set(packMatrix(minv(moved)), 0)
     for (let i = 0; i < 4; i++) l.set(logLight(look.letters[i] ?? look.foreground), 8 + 4 * i)
     const pointCount = domain.points.byteLength / 16
     u[24] = domain.steps.byteLength / 64
@@ -1126,12 +1025,7 @@ export class Renderer {
     if (store?.texture.width !== size) {
       store?.texture.destroy()
       const texture = this.#cubeMap(size)
-      const view = this.#bind(this.#storedPipeline, 0, {
-        0: this.#frameUniform,
-        1: this.#limitUniform,
-        4: texture.createView({ dimension: 'cube' }),
-        5: this.#sampler,
-      })
+      const view = this.#bindCube(this.#limitPipelines.stored, texture)
       store = this.#stores[index] = { texture, view, strips: 0 }
     }
     if (store.strips === 0) this.#writeLimit(this.#storeUniform, this.#look!, this.#domain!, mmul(this.#storeMoves[index], this.#base), 1)
@@ -1157,7 +1051,7 @@ export class Renderer {
 
   // Draws the limit set to its textures, at `scale` times the size of the canvas.
   // If given a strip, draws only that part and keeps the rest.
-  #drawLimit(encoder: GPUCommandEncoder, scale: number, source: 'exact' | 'stored' | 'density' = 'exact', strip?: number) {
+  #drawLimit(encoder: GPUCommandEncoder, scale: number, source: Source = 'exact', strip?: number) {
     const { front, back } = this.#getTargets()
     const pass = encoder.beginRenderPass({
       colorAttachments: [front, back].map(t => ({
@@ -1173,12 +1067,12 @@ export class Renderer {
         const [top, bottom] = [strip, strip + 1].map(i => Math.round((height * i) / STRIPS))
         pass.setScissorRect(0, top, width, bottom - top)
       }
-      const [pipeline, bindings] = {
-        exact: [this.#limitPipeline, this.#limitBindings] as const,
-        stored: [this.#storedPipeline, this.#stores[this.#bestStore() ?? 0]?.view] as const,
-        density: [this.#densityPipelines.draw, this.#densityMap?.view] as const,
+      const bindings = {
+        exact: this.#limitBindings,
+        stored: this.#stores[this.#bestStore() ?? 0]?.view,
+        density: this.#densityMap?.view,
       }[source]
-      pass.setPipeline(pipeline)
+      pass.setPipeline(this.#limitPipelines[source])
       pass.setBindGroup(0, bindings!)
       pass.draw(3)
     }
@@ -1224,18 +1118,16 @@ export class Renderer {
   // exactly, or taken from the store or the density map, or its textures are ready and already
   // hold it. In that case nothing is moving, so every edge is drawn, unless there are more to
   // come: then they are all added at once.
-  #draw(scale: number, source: 'exact' | 'stored' | 'density' | 'ready' = 'exact') {
+  #draw(scale: number, source: Source | 'ready' = 'exact') {
     const look = this.#look!
-    const device = this.#device
     const targets = this.#getTargets()
     this.#drawnScale = source === 'stored' ? 0 : scale
     // Also if it is only adding to the density map.
     const still = source === 'ready' || this.#lastFrame - this.#lastMotion > SETTLE_MS
     const off = still && !this.#settling ? MIN_OFF : this.#off
     this.#writeUniforms(look, scale, off, source === 'stored' ? this.#bestStore() : undefined)
-    const encoder = device.createCommandEncoder()
+    const encoder = this.#device.createCommandEncoder()
 
-    const tree = this.#treeBindings
     const all = this.#tree?.edges ?? 0
     const edges = still && !this.#settling ? all : Math.min(all, this.#edgeLimit)
     this.#edgesRough = edges < all || off > MIN_OFF
@@ -1248,26 +1140,7 @@ export class Renderer {
     }
     if (source !== 'ready') this.#drawLimit(encoder, scale, source)
     // After the limit set is drawn, to leave out what it hides.
-    if (tree && this.#tree) {
-      const draws = [...LEVELS.map(([segments, pieces]) => pieces * (2 * segments + (pieces === 1 ? 2 : 4))), ...NODE_CORNERS].flatMap(count => [count, 0, 0, 0])
-      device.queue.writeBuffer(this.#draws, 0, new Uint32Array(draws))
-      const pass = encoder.beginComputePass()
-      pass.setBindGroup(0, targets.cover.find)
-      for (const [i, pipeline] of this.#coverPipelines.entries()) {
-        pass.setPipeline(pipeline)
-        const [x, y] = [this.#canvas.width, this.#canvas.height].map(n => Math.ceil(Math.ceil(n / TILES[i]) / 8))
-        pass.dispatchWorkgroups(x, y)
-      }
-      pass.setBindGroup(0, tree.cull)
-      pass.setBindGroup(1, targets.cover.use)
-      if (edges > 0) {
-        pass.setPipeline(this.#cullEdges)
-        pass.dispatchWorkgroups(Math.ceil(edges / 64))
-      }
-      pass.setPipeline(this.#cullNodes)
-      pass.dispatchWorkgroups(Math.ceil((this.#tree.vertices * (all > 0 ? edges / all : 1)) / 64))
-      pass.end()
-    }
+    this.#cull(encoder, edges)
     let strips = 0
     if ((source === 'exact' || source === 'stored') && this.#storeWanted() !== undefined) {
       strips = source === 'stored' ? this.#storeRate : this.#animated ? ANIMATED_STORE_RATE : MOVING_STORE_RATE
@@ -1297,35 +1170,14 @@ export class Renderer {
     pass.setBindGroup(0, this.#axisBindings.frame)
     pass.setBindGroup(1, this.#axisBindings.axes)
     pass.draw(4, 3)
-    if (tree) {
+    if (this.#treeBindings) {
       for (const [i, pipeline] of [...this.#edgePipelines, ...this.#nodePipelines].entries()) {
         pass.setPipeline(pipeline)
-        pass.setBindGroup(0, tree.draw[i])
+        pass.setBindGroup(0, this.#treeBindings.draw[i])
         pass.drawIndirect(this.#draws, 16 * i)
       }
     }
-    const pieces = (this.#domain?.outline.byteLength ?? 0) / 64
-    if (look.domainStyle !== 'none' && this.#domain && pieces > 0) {
-      const { bindings, symbols, open } = this.#paint ?? this.#paintDomain(this.#domain, look)
-      pass.setBindGroup(0, bindings)
-      if (open) {
-        pass.setPipeline(this.#domainPipelines.openings[0])
-        pass.draw(3)
-      }
-      pass.setPipeline(this.#domainPipelines.lines)
-      pass.draw(4, pieces)
-      for (const [i, pipeline] of this.#domainPipelines.faces.entries()) {
-        pass.setPipeline(pipeline)
-        pass.draw(2 * (DOMAIN_RINGS + 1), pieces)
-        if (symbols === 0) continue
-        pass.setPipeline(this.#domainPipelines.symbols[i])
-        pass.draw(SYMBOL_VERTICES, symbols)
-      }
-      if (open) {
-        pass.setPipeline(this.#domainPipelines.openings[1])
-        pass.draw(3)
-      }
-    }
+    if (look.domainStyle !== 'none') this.#drawDomain(pass, look)
     pass.setPipeline(this.#spherePipeline)
     pass.setBindGroup(0, targets.sides.front)
     pass.draw(3)
@@ -1336,6 +1188,50 @@ export class Renderer {
       const current = this.#tree?.edges === all && edges === Math.min(all, this.#edgeLimit) && off === this.#off && (groups === 0 || groups === this.#walkGroups)
       if (source !== 'ready' && current && (source !== 'exact' || scale === this.#scale)) this.#adapt(time, edges, all, source === 'exact', groups)
     })
+  }
+
+  // Picks the edges and vertices to draw, from this many of the edges.
+  #cull(encoder: GPUCommandEncoder, edges: number) {
+    if (!this.#tree || !this.#treeBindings) return
+    const { cover } = this.#getTargets()
+    const draws = [...LEVELS.map(([segments, pieces]) => pieces * (2 * segments + (pieces === 1 ? 2 : 4))), ...NODE_CORNERS].flatMap(count => [count, 0, 0, 0])
+    this.#device.queue.writeBuffer(this.#draws, 0, new Uint32Array(draws))
+    const pass = encoder.beginComputePass()
+    pass.setBindGroup(0, cover.find)
+    for (const [i, pipeline] of this.#coverPipelines.entries()) {
+      pass.setPipeline(pipeline)
+      const [x, y] = [this.#canvas.width, this.#canvas.height].map(n => Math.ceil(Math.ceil(n / TILES[i]) / 8))
+      pass.dispatchWorkgroups(x, y)
+    }
+    pass.setBindGroup(0, this.#treeBindings.cull)
+    pass.setBindGroup(1, cover.use)
+    if (edges > 0) {
+      pass.setPipeline(this.#cullEdges)
+      pass.dispatchWorkgroups(Math.ceil(edges / 64))
+    }
+    const { edges: all, vertices } = this.#tree
+    pass.setPipeline(this.#cullNodes)
+    pass.dispatchWorkgroups(Math.ceil((vertices * (all > 0 ? edges / all : 1)) / 64))
+    pass.end()
+  }
+
+  #drawDomain(pass: GPURenderPassEncoder, look: Look) {
+    const pieces = (this.#domain?.outline.byteLength ?? 0) / 64
+    if (!this.#domain || pieces === 0) return
+    const { bindings, symbols, open } = this.#paint ?? this.#paintDomain(this.#domain, look)
+    const { lines, faces, symbols: symbolPipelines, openings } = this.#domainPipelines
+    const draw = (pipeline: GPURenderPipeline, vertices: number, instances = 1) => {
+      pass.setPipeline(pipeline)
+      pass.draw(vertices, instances)
+    }
+    pass.setBindGroup(0, bindings)
+    if (open) draw(openings[0], 3)
+    draw(lines, 4, pieces)
+    for (const i of [0, 1]) {
+      draw(faces[i], 2 * (DOMAIN_RINGS + 1), pieces)
+      if (symbols > 0) draw(symbolPipelines[i], SYMBOL_VERTICES, symbols)
+    }
+    if (open) draw(openings[1], 3)
   }
 
   // Changes how fast the stores are filled, from the time taken by a frame with this many strips.

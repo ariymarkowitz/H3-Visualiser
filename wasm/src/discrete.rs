@@ -42,6 +42,7 @@ const SHORT: usize = 3;
 /// clearly isn't one. Trying longer ones takes more time than it saves.
 pub const QUICK: usize = 4;
 
+// The order matches core.worker.ts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Proof {
     /// A pair of elements breaks Jørgensen's inequality.
@@ -83,23 +84,22 @@ fn has_no_common_divisor(a: f64, b: f64) -> bool {
 /// points by as little as you like.
 fn has_dense_translations(a: &Approx, b: &Approx) -> bool {
     let (p, q) = (a.m.limit_points(), b.m.limit_points());
-    let same = |s: &Spinor, t: &Spinor| (s[0] * t[1] - s[1] * t[0]).norm_sq() < 1e-18;
+    let same = |s: &Spinor, t: &Spinor| gap(*s, *t) < 1e-18;
     if !(a.err < 1e-11 && b.err < 1e-11) || p.len() != q.len() {
         return false;
     }
     match p[..] {
         [s, _] if p.iter().all(|s| q.iter().any(|t| same(s, t))) => {
             // How much a fixed point is scaled gives the length.
-            let size = |s: Spinor| s[0].norm_sq() + s[1].norm_sq();
-            let length = |m: &M| (size(m.apply(s)) / size(s)).ln();
+            let length = |m: &M| (norm_sq(m.apply(s)) / norm_sq(s)).ln();
             has_no_common_divisor(length(&a.m), length(&b.m))
         }
         [_] => {
             // ±1 plus a part proportional to the translation. These are multiples of each other
             // if the fixed points are the same.
             let part = |m: &M| {
-                let (sign, one) = (c(m.trace().re.signum(), 0.0), c(1.0, 0.0));
-                [m.0[0] * sign - one, m.0[1] * sign, m.0[2] * sign, m.0[3] * sign - one]
+                let sign = c(m.trace().re.signum(), 0.0);
+                [m.0[0] * sign - ONE, m.0[1] * sign, m.0[2] * sign, m.0[3] * sign - ONE]
             };
             let (x, y) = (part(&a.m), part(&b.m));
             let k = (0..4).max_by(|&i, &j| x[i].norm_sq().total_cmp(&x[j].norm_sq())).unwrap();
@@ -119,13 +119,13 @@ pub fn find_dense_translations(gens: &[Approx]) -> Option<Proof> {
 /// Whether the pair breaks the inequality by more than the error in them allows.
 /// (Written so that NaN never does.)
 pub fn breaks_jorgensen(a: &Approx, b: &Approx) -> bool {
-    let first = a.m.disc().norm_sq().sqrt();
+    let first = a.m.disc().size();
     if !(first < 1.0 - MARGIN && a.cosh() * b.cosh() <= MAX_COSH) {
         return false;
     }
     let conjugate = b.mul(&a.inv()).mul(&b.inv());
     let commutator = a.mul(&conjugate);
-    let second = (commutator.m.trace() - c(2.0, 0.0)).norm_sq().sqrt();
+    let second = (commutator.m.trace() - c(2.0, 0.0)).size();
     // An error in a matrix is at most √2 times larger in its trace, and the trace of
     // A is less than √5.
     let (first_err, second_err) = (7.0 * a.err, 2.0 * commutator.err);
@@ -166,16 +166,15 @@ pub fn product(letters: &[M], word: &[u8]) -> Approx {
 /// Whether the elements have just one common fixed point, and the first is of a kind that
 /// can't have that in a discrete group.
 fn scales_or_turns_translations(a: &Approx, b: &Approx) -> bool {
-    let commutator = a.mul(b).mul(&a.inv()).mul(&b.inv());
+    let commutator = a.commutator(b);
     let trace = a.m.trace();
-    let size = |z: C| z.norm_sq().sqrt();
     // Scaling by 1 + x only changes tr² by x², so parabolics are held to a smaller margin.
     let allowed = |k: usize| {
         let margin = if k == 4 { 1e-6 * MARGIN } else { MARGIN };
-        size(trace * trace - c(k as f64, 0.0)) <= margin + 4.0 * a.err * (size(trace) + a.err)
+        (trace * trace - c(k as f64, 0.0)).size() <= margin + 4.0 * a.err * (trace.size() + a.err)
     };
     commutator.err < 1e-9
-        && size(commutator.m.trace() - c(2.0, 0.0)) <= 2.0 * commutator.err
+        && (commutator.m.trace() - c(2.0, 0.0)).size() <= 2.0 * commutator.err
         && !commutator.m.is_identity(MARGIN + commutator.err)
         && !(0..=4).any(allowed)
 }

@@ -1,4 +1,5 @@
-import type { CMat, Complex } from '../math/math'
+import { packMatrix, unpackMatrix, type CMat, type Complex } from '../math/math'
+import type { Parts } from './wasm'
 
 export type TreeRequest = {
   kind: 'tree'
@@ -62,8 +63,6 @@ export type Request = TreeRequest | MoveRequest | DomainRequest | ActionRequest 
 // The buffers hold GPU data; see wasm/src/tree.rs and wasm/src/domain.rs.
 export interface TreeResult {
   kind: 'tree'
-  // Milliseconds taken.
-  time: number
   vertices: ArrayBuffer
   edges: ArrayBuffer
   // The label is 2 * (index of the matrix), plus 1 for its inverse.
@@ -105,31 +104,14 @@ export interface EdgeResult {
 
 export type Result = TreeResult | MoveResult | DomainResult | ActionResult | PlotResult | EdgeResult
 
-// What is needed to draw the quotient from inside. The buffers hold GPU data, except for the last few; see
-// wasm/src/inside.rs.
-export interface InsideResult {
-  frames: ArrayBuffer
-  pieces: ArrayBuffer
-  neighbors: ArrayBuffer
-  exits: ArrayBuffer
-  steps: ArrayBuffer
-  nearby: ArrayBuffer
-  sky: ArrayBuffer
-  ruler: ArrayBuffer
-  signs: ArrayBuffer
-  walls: ArrayBuffer
-  // For Camera.
-  scene: ArrayBuffer
-  // The vertex, then how far the domain goes towards an unfinished place on the sphere, or 0 if there is
-  // none, then where the lists of the arcs start.
-  other: ArrayBuffer
-}
+// What is needed to draw the quotient from inside. The buffers hold GPU data, except for `walls`, `scene` and
+// `other`; see wasm/src/inside.rs.
+export type InsideResult = Parts<'inside', ArrayBuffer>
 
 export interface DomainResult {
   kind: 'domain'
   // What it is for.
   matrices: Float64Array
-  time: number
   steps: ArrayBuffer
   // The words of the steps.
   words: ArrayBuffer
@@ -172,12 +154,11 @@ export interface DomainResult {
 }
 
 export function packMatrices(gens: CMat[]): Float64Array {
-  return Float64Array.from(gens.flatMap(m => m.flatMap(z => [z.re, z.im])))
+  return Float64Array.from(gens.flatMap(packMatrix))
 }
 
 export function unpackMatrices(data: Float64Array): CMat[] {
-  return Array.from({ length: data.length / 8 }, (_, k) =>
-    Array.from({ length: 4 }, (_, i) => ({ re: data[8 * k + 2 * i], im: data[8 * k + 2 * i + 1] })) as CMat)
+  return Array.from({ length: data.length / 8 }, (_, i) => unpackMatrix(data, 8 * i))
 }
 
 // Runs requests in a worker, one at a time. A request made while another is

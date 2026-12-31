@@ -1,4 +1,4 @@
-export type ParseResult<T> =
+type ParseResult<T> =
   | { kind: 'reject' }
   | { kind: 'accept' }
   | { kind: 'emit', value: T }

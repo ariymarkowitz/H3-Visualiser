@@ -2,13 +2,6 @@
 // edges there needn't be drawn. The canvas is divided into square tiles, and each gets the
 // lowest opacity in it. Then the same is done with tiles four times the size, twice.
 
-struct Look {
-  opacity: f32,
-  outline: f32,
-  // The part of the texture drawn to, along each side.
-  scale: f32,
-}
-
 @group(0) @binding(1) var front: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> look: Look;
 // The smallest tiles, row by row, and then each larger size.
@@ -31,8 +24,7 @@ fn smallest(@builtin(global_invocation_id) id: vec3u) {
     for (var x = low.x; x <= high.x; x += 2) {
       let middle = vec2f(f32(x), f32(y)) + 1.0;
       // Nothing is drawn outside the ball, and its outline hides what is at the edge.
-      let offset = (middle / look.scale - frame.viewport / 2.0) * frame.pixel;
-      let ray = normalize(frame.forward + offset.x * frame.right - offset.y * frame.up);
+      let ray = normalize(viewRay(middle / look.scale));
       if (length(cross(frame.eye, ray)) > 1.0 - frame.pixel * frame.distance) { continue; }
       let found = textureGather(3, front, smooth_sampler, middle / size);
       least = min(least, min(min(found.x, found.y), min(found.z, found.w)));

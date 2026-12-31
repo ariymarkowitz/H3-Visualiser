@@ -15,6 +15,7 @@
 //!   at most two others, one for each end.
 
 use crate::domain::*;
+use crate::guess::has_cusp_between;
 use crate::math::*;
 use std::f64::consts::PI;
 
@@ -32,7 +33,7 @@ const MAX_CUSP_ERROR: f64 = 1e-8;
 const MAX_ORDER: u32 = 1000;
 
 fn near(a: V3, b: V3) -> bool {
-    dot(sub(a, b), sub(a, b)) < 1e-10
+    distance_sq(a, b) < 1e-10
 }
 
 fn list(orders: &[u32]) -> String {
@@ -99,7 +100,7 @@ fn finite(gens: &[M]) -> Option<String> {
 
     // Otherwise it is finite if the axes meet at a point, which is fixed. Find it from
     // the first axis and the one least like it.
-    let gap = |a: &[V3; 2]| a.iter().map(|&p| axes[0].map(|q| dot(sub(p, q), sub(p, q)))).map(|[x, y]| x.min(y)).fold(f64::INFINITY, f64::min);
+    let gap = |a: &[V3; 2]| a.iter().map(|&p| axes[0].map(|q| distance_sq(p, q))).map(|[x, y]| x.min(y)).fold(f64::INFINITY, f64::min);
     let ([a, a2], [b, b2]) = (axes[0], *axes.iter().max_by(|x, y| gap(x).total_cmp(&gap(y))).unwrap());
     let (u, v, w) = (sub(a2, a), sub(b2, b), sub(a, b));
     let bottom = dot(u, u) * dot(v, v) - dot(u, v).powi(2);
@@ -142,7 +143,7 @@ fn stabiliser(p: V3, gens: &[M]) -> (usize, u32) {
     let mut translations: Vec<C> = vec![];
     for m in combinations(gens) {
         let [a, b, ..] = k.mul(&m).mul(&k.inv()).0;
-        if (a * a - c(1.0, 0.0)).norm_sq() < 1e-12 && b.norm_sq() > 1e-10 {
+        if (a * a - ONE).norm_sq() < 1e-12 && b.norm_sq() > 1e-10 {
             translations.push(a * b);
         }
     }
@@ -202,8 +203,7 @@ fn cones(poly: &Polyhedron, active: &[Element]) -> Option<Vec<Cone>> {
     }
     for f in &poly.faces {
         let Some(first) = &f.element else { continue };
-        for (i, &a) in f.polygon.iter().enumerate() {
-            let Some((a, b)) = clip_to_ball(a, f.polygon[(i + 1) % f.polygon.len()]) else { continue };
+        for (a, b) in sides(&f.polygon).filter_map(clip_to_ball) {
             // Not the middle, as a half turn could swap the ends. Go around the edge as
             // in `check_edges`, counting the copies of D that see the same point here.
             let start = lerp(a, b, 0.41);
@@ -214,12 +214,12 @@ fn cones(poly: &Polyhedron, active: &[Element]) -> Option<Vec<Cone>> {
                 m = m.mul(&cross.m);
                 let back = cross.m.inv();
                 x = act_klein(&back, x);
-                count += (dot(sub(x, start), sub(x, start)) < 1e-13) as u32;
+                count += (distance_sq(x, start) < 1e-13) as u32;
                 if m.is_identity(1e-5) {
                     closed = true;
                     break;
                 }
-                cross = active.iter().find(|e| (dot(e.n, x) - e.off).abs() < 1e-7 && !e.m.same(&back, 1e-6))?;
+                cross = active.iter().find(|e| e.past(x).abs() < 1e-7 && !e.m.same(&back, 1e-6))?;
             }
             if !closed || count == 0 {
                 return None;
@@ -273,12 +273,11 @@ struct Circle {
 fn circle(gens: &[M]) -> Option<Circle> {
     // It has to go through these.
     let points: Vec<V3> = combinations(gens).iter().flat_map(|m| m.limit_points()).map(to_sphere).collect();
-    let far = |p: V3, q: V3| dot(sub(p, q), sub(p, q));
     let a = *points.first()?;
-    let b = *points.iter().max_by(|&&p, &&q| far(a, p).total_cmp(&far(a, q)))?;
-    let c = *points.iter().max_by(|&&p, &&q| far(a, p).min(far(b, p)).total_cmp(&far(a, q).min(far(b, q))))?;
+    let b = *points.iter().max_by(|&&p, &&q| distance_sq(a, p).total_cmp(&distance_sq(a, q)))?;
+    let c = *points.iter().max_by(|&&p, &&q| distance_sq(a, p).min(distance_sq(b, p)).total_cmp(&distance_sq(a, q).min(distance_sq(b, q))))?;
     let n = cross(sub(b, a), sub(c, a));
-    let len = dot(n, n).sqrt();
+    let len = length(n);
     if len < 1e-5 {
         return None;
     }
@@ -291,9 +290,7 @@ fn circle(gens: &[M]) -> Option<Circle> {
 impl Circle {
     /// Whether the limit set is all of it, so that D only meets it in points.
     fn is_limit_set(&self, active: &[Element]) -> bool {
-        let e1 = cross(self.n, if self.n[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] });
-        let e1 = scale(e1, 1.0 / dot(e1, e1).sqrt());
-        let e2 = cross(self.n, e1);
+        let [e1, e2] = across(self.n);
         let radius = (1.0 - self.d * self.d).sqrt();
         // The arcs outside each face.
         let mut arcs: Vec<(f64, f64)> = vec![];
@@ -335,10 +332,7 @@ impl Circle {
             }
             // Move it into D.
             for _ in 0..1000 {
-                let Some(e) = active.iter().max_by(|e, f| (dot(e.n, x) - e.off).total_cmp(&(dot(f.n, x) - f.off))) else { break };
-                if dot(e.n, x) - e.off < 1e-9 {
-                    break;
-                }
+                let Some(e) = furthest(active, x) else { break };
                 x = act_klein(&e.m.inv(), x);
             }
             if !found.iter().any(|f| f.0.iter().any(|&p| near(p, x))) {
@@ -367,17 +361,17 @@ fn volume(poly: &Polyhedron) -> f64 {
         let foot = scale(f.n, f.off);
         let d = f.off.atanh();
         let mut face = 0.0;
-        for (i, &a) in f.polygon.iter().enumerate() {
-            let (a, b) = (sub(a, foot), sub(f.polygon[(i + 1) % f.polygon.len()], foot));
+        for (a, b) in sides(&f.polygon) {
+            let (a, b) = (sub(a, foot), sub(b, foot));
             let ab = sub(b, a);
             // The nearest point of the edge to the foot, and the angles of its ends from
             // there.
             let near = sub(a, scale(ab, dot(a, ab) / dot(ab, ab)));
-            let h = dot(near, near).sqrt();
+            let h = length(near);
             if h < 1e-12 {
                 continue;
             }
-            let len = dot(ab, ab).sqrt();
+            let len = length(ab);
             let (from, to) = ((dot(a, ab) / len).atan2(h), (dot(b, ab) / len).atan2(h));
             // Tanh-sinh quadrature, as there is a singularity at any ideal vertex.
             const N: i32 = 40;
@@ -425,13 +419,12 @@ pub(crate) fn classify(poly: &Polyhedron, active: &[Element], gens: &[Approx], f
         name = "Finite volume";
         details.push(("Limit set", "whole sphere".into()));
         details.push(("Volume", format!("{:.6}", volume(poly))));
+        if let Some(n) = cusps {
+            details.push(("Cusps", if n == 0 { "none (compact)".into() } else { n.to_string() }));
+        }
     } else {
         let free = torsion_free && gens.len() == 2;
-        let commutator = match gens {
-            [a, b] => a.mul(b).mul(&a.inv()).mul(&b.inv()),
-            _ => Approx::ID,
-        };
-        let punctured_torus = free && (commutator.m.trace() + c(2.0, 0.0)).norm_sq().sqrt() <= 1e-8 + 2.0 * commutator.err;
+        let punctured_torus = free && has_cusp_between(&gens[0], &gens[1]);
         // More cusps than a free group can have, or fewer than were just found, would
         // mean that rounding error has got in the way.
         let cusps = cusps.filter(|&n| !free || (punctured_torus as usize..=3).contains(&n));
@@ -477,11 +470,6 @@ pub(crate) fn classify(poly: &Polyhedron, active: &[Element], gens: &[Approx], f
         details.push(("Volume", "infinite".into()));
         if let Some(n) = cusps {
             details.push(("Cusps", if n == 0 { "none".into() } else { n.to_string() }));
-        }
-    }
-    if finite_volume {
-        if let Some(n) = cusps {
-            details.push(("Cusps", if n == 0 { "none (compact)".into() } else { n.to_string() }));
         }
     }
     if let Some(orders) = torsion {

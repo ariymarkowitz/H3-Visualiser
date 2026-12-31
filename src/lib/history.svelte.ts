@@ -1,8 +1,8 @@
-import { cequal, type CMat } from './math/math'
+import { allEqual, type CMat } from './math/math'
 import { useAnimationTimer } from './utils/useAnimationTimer.svelte'
 
 // The matrices, along with whatever else a change to them also set.
-export interface Snapshot {
+interface Snapshot {
   matrices: CMat[]
   depth?: number
   showIso?: boolean[]
@@ -17,8 +17,6 @@ const STEPS = 480
 const MAX_FRAME = 100
 // Changes are one step until there are none for this long (ms).
 const QUIET_MS = 400
-
-const same = (a: CMat[], b: CMat[]) => a.length === b.length && a.every((m, i) => m.every((z, j) => cequal(z, b[i][j])))
 
 interface Step {
   before: Snapshot
@@ -43,7 +41,7 @@ export function useHistory(read: () => CMat[], write: (to: Snapshot) => void, is
   let undone: Step[] = $state.raw([])
   // The matrices after the last change remembered.
   let settled: CMat[] = $state.raw(now())
-  const changed = $derived(!same(read(), settled))
+  const changed = $derived(!allEqual(read(), settled))
   // Whether the last move was backwards.
   let backwards = $state(false)
 
@@ -79,15 +77,30 @@ export function useHistory(read: () => CMat[], write: (to: Snapshot) => void, is
     settled = to.matrices
   }
 
+  // Takes the next step in one direction off its list, and puts one that is finished on the other.
+  function take(way: 1 | -1) {
+    if (way === 1) undone = undone.slice(0, -1)
+    else done = done.slice(0, -1)
+  }
+
+  function put(step: Step, way: 1 | -1) {
+    backwards = way === -1
+    if (way === 1) done = [...done, step]
+    else undone = [...undone, step]
+  }
+
+  function remember(step: Step) {
+    done = [...done, step]
+    undone = []
+  }
+
   // Puts the step that is playing where it belongs at one of its ends.
   function finish(way: 1 | -1) {
     if (!playing) return
     const { step } = playing
     timer.stop()
     playing = undefined
-    backwards = way === -1
-    if (way === 1) done = [...done, step]
-    else undone = [...undone, step]
+    put(step, way)
   }
 
   // Something else is about to change, or already has. What was passed through can still be undone.
@@ -97,8 +110,8 @@ export function useHistory(read: () => CMat[], write: (to: Snapshot) => void, is
     timer.stop()
     playing = undefined
     const middle = Math.round(at)
-    if (middle > 0) done = [...done, { before, after: path[middle], path: path.slice(0, middle + 1) }]
     undone = []
+    if (middle > 0) remember({ before, after: path[middle], path: path.slice(0, middle + 1) })
   }
 
   // Remembers what has changed since the last time as one step.
@@ -106,9 +119,7 @@ export function useHistory(read: () => CMat[], write: (to: Snapshot) => void, is
     if (running || !changed) return
     leave()
     const after = now()
-    done = [...done, { before: { matrices: settled }, after: { matrices: after } }]
-    undone = []
-    backwards = false
+    remember({ before: { matrices: settled }, after: { matrices: after } })
     settled = after
   }
 
@@ -116,9 +127,7 @@ export function useHistory(read: () => CMat[], write: (to: Snapshot) => void, is
   function change(step: Step) {
     leave()
     settle()
-    done = [...done, step]
-    undone = []
-    backwards = false
+    remember(step)
     jump(step.after)
   }
 
@@ -144,43 +153,28 @@ export function useHistory(read: () => CMat[], write: (to: Snapshot) => void, is
       playing = { ...playing, paused: !playing.paused }
     } else if (next) {
       const { step, way } = next
-      if (way === 1) undone = undone.slice(0, -1)
-      else done = done.slice(0, -1)
+      take(way)
       play(step, way)
     }
   }
 
-  // If it is part of the way through a step, it goes to one of its ends.
-  function undo() {
+  // Goes back or forward by a step, or to one of the ends of the one it is part of the way through.
+  function go(way: 1 | -1) {
     settle()
+    const step = playing?.step ?? (way === 1 ? undone : done).at(-1)
+    if (!step) return
     if (playing) {
-      jump(playing.step.before)
-      return finish(-1)
+      finish(way)
+    } else {
+      take(way)
+      put(step, way)
     }
-    const last = done.at(-1)
-    if (!last) return
-    done = done.slice(0, -1)
-    undone = [...undone, last]
-    backwards = true
-    jump(last.before)
-  }
-
-  function redo() {
-    settle()
-    if (playing) {
-      jump(playing.step.after)
-      return finish(1)
-    }
-    const first = undone.at(-1)
-    if (!first) return
-    undone = undone.slice(0, -1)
-    done = [...done, first]
-    backwards = false
-    jump(first.after)
+    jump(way === 1 ? step.after : step.before)
   }
 
   $effect(() => {
     if (running || !changed) return
+    // Reads all of the matrices, so that any change starts the wait again.
     now()
     let wait: ReturnType<typeof setTimeout>
     const later = () => {
@@ -201,8 +195,8 @@ export function useHistory(read: () => CMat[], write: (to: Snapshot) => void, is
   return {
     change,
     follow,
-    undo,
-    redo,
+    undo: () => go(-1),
+    redo: () => go(1),
     toggle,
     settle,
     // Whether it is following a path.

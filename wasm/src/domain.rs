@@ -10,15 +10,16 @@
 //! The faces are found by closing up the generators: a product of two face
 //! elements that cuts D is added as a new face. Only products that show a face not
 //! matching its partner are tried, until there are none; then the rest are checked
-//! too. Once no product cuts D, its faces match up in pairs. By Poincaré's theorem D is then the true domain if
-//! the copies of D around each edge also fit together exactly.
+//! too. Once no product cuts D, its faces match up in pairs. By Poincaré's theorem D is
+//! then the true domain if the copies of D around each edge also fit together exactly.
 
 use crate::classify::{classify, Class};
-use crate::faces::{faces, Face as GluedFace};
 use crate::discrete::{breaks_jorgensen, find_dense_translations, find_proof, find_proof_in_words, product, seems_to_break_jorgensen, Proof, LONG, QUICK};
+use crate::faces::{faces, Face as GluedFace};
 use crate::guess::{guess, Guess};
+use crate::hyperboloid::flat;
 use crate::math::*;
-use crate::openings::{surfaces, Opening, Surfaces};
+use crate::openings::{surfaces, Circle, Opening, Surfaces};
 use crate::tree::symmetric_generators;
 use crate::walk::{limits, Letter, Limits};
 use crate::word::{cancellations, Packed, Word};
@@ -93,11 +94,17 @@ impl Element {
     fn approx(&self) -> Approx {
         Approx { m: self.m, err: self.err }
     }
+
+    /// How far a point is outside the half-space.
+    #[inline(always)]
+    pub fn past(&self, x: V3) -> f64 {
+        dot(self.n, x) - self.off
+    }
 }
 
 fn bisector(m: &M) -> (V3, f64, f64) {
     let (t, v) = m.orbit_point();
-    let len = dot(v, v).sqrt();
+    let len = length(v);
     (scale(v, 1.0 / len), (t - 1.0) / len, t)
 }
 
@@ -115,12 +122,11 @@ fn segment_distance(a: V3, b: V3) -> f64 {
     let ab = sub(b, a);
     let len = dot(ab, ab);
     let t = if len > 0.0 { (-dot(a, ab) / len).clamp(0.0, 1.0) } else { 0.0 };
-    let p = lerp(a, b, t);
-    dot(p, p).sqrt()
+    length(lerp(a, b, t))
 }
 
 /// The part of a segment inside the ball, unless that is tiny.
-pub(crate) fn clip_to_ball(a: V3, b: V3) -> Option<(V3, V3)> {
+pub(crate) fn clip_to_ball((a, b): (V3, V3)) -> Option<(V3, V3)> {
     let ab = sub(b, a);
     let (qa, qb, qc) = (dot(ab, ab), dot(a, ab), dot(a, a) - 1.0);
     let disc = qb * qb - qa * qc;
@@ -147,11 +153,9 @@ pub(crate) struct Polyhedron {
     pub faces: Vec<Face>,
 }
 
-enum Edges {
-    Fit,
-    /// An element that takes D to a copy overlapping it.
-    Overlap(Approx, Word),
-    Unknown,
+/// The point is outside the furthest of these elements' faces, if any.
+pub(crate) fn furthest(active: &[Element], x: V3) -> Option<&Element> {
+    active.iter().max_by(|e, f| e.past(x).total_cmp(&f.past(x))).filter(|e| e.past(x) >= 1e-9)
 }
 
 impl Polyhedron {
@@ -197,8 +201,7 @@ impl Polyhedron {
         let on_edge = self.faces.iter().any(|f| {
             let mut ends = [[0.0; 3]; 2];
             let mut count = 0;
-            for (i, &a) in f.polygon.iter().enumerate() {
-                let b = f.polygon[(i + 1) % f.polygon.len()];
+            for (a, b) in sides(&f.polygon) {
                 let (da, db) = (dot(n, a) - off, dot(n, b) - off);
                 if (da > 0.0) != (db > 0.0) && count < 2 {
                     ends[count] = lerp(a, b, da / (da - db));
@@ -246,12 +249,8 @@ impl Polyhedron {
         self.faces.retain(|f| f.polygon.len() >= 3);
 
         // Order the new face's vertices around its centre, dropping repeats.
-        if cap.is_empty() {
-            return;
-        }
-        let centre = scale(cap.iter().fold([0.0; 3], |s, p| [s[0] + p[0], s[1] + p[1], s[2] + p[2]]), 1.0 / cap.len() as f64);
-        let axis = if n[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
-        let e1 = cross(n, axis);
+        let centre = mean(&cap);
+        let e1 = cross(n, if n[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] });
         let e2 = cross(n, e1);
         let mut order: Vec<(f64, V3)> = cap
             .into_iter()
@@ -262,9 +261,9 @@ impl Polyhedron {
             .collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut polygon: Vec<V3> = vec![];
-        let close = |a: V3, b: V3| dot(sub(a, b), sub(a, b)) < 1e-18;
+        let close = |a: V3, b: V3| distance_sq(a, b) < 1e-18;
         for (_, p) in order {
-            if polygon.last().map_or(true, |&q| !close(p, q)) {
+            if !polygon.last().is_some_and(|&q| close(p, q)) {
                 polygon.push(p);
             }
         }
@@ -283,8 +282,7 @@ impl Polyhedron {
             .iter()
             .filter_map(|f| {
                 let e = f.element.as_ref()?;
-                let len = f.polygon.len();
-                let on_edge = (0..len).any(|i| segment_distance(f.polygon[i], f.polygon[(i + 1) % len]) < 1.0 - BALL_EPS);
+                let on_edge = sides(&f.polygon).any(|(a, b)| segment_distance(a, b) < 1.0 - BALL_EPS);
                 self.reaches_ball(f.n, f.off, on_edge).then(|| e.clone())
             })
             .collect()
@@ -296,20 +294,19 @@ impl Polyhedron {
     /// face of a⁻¹, and b is the face on the other side. There are only about as many
     /// of these as D has edges.
     fn mismatches(&self, active: &[Element]) -> Vec<(usize, usize)> {
-        let sides: Vec<Vec<(V3, V3)>> = active
+        let edges: Vec<Vec<(V3, V3)>> = active
             .iter()
             .map(|e| {
                 let face = self.faces.iter().find(|f| f.element.as_ref().is_some_and(|g| g.id == e.id));
-                let polygon = face.map_or(&[][..], |f| &f.polygon);
-                (0..polygon.len()).filter_map(|i| clip_to_ball(polygon[i], polygon[(i + 1) % polygon.len()])).collect()
+                sides(face.map_or(&[], |f| &f.polygon)).filter_map(clip_to_ball).collect()
             })
             .collect();
         let mut out = vec![];
         for (i, a) in active.iter().enumerate() {
             // Some points of the face, inside the ball.
-            let mut points: Vec<V3> = sides[i].iter().map(|&(p, q)| lerp(p, q, 0.5)).collect();
+            let mut points: Vec<V3> = edges[i].iter().map(|&(p, q)| lerp(p, q, 0.5)).collect();
             if !points.is_empty() {
-                points.push(scale(points.iter().fold([0.0; 3], |s, p| [0, 1, 2].map(|i| s[i] + p[i])), 1.0 / points.len() as f64));
+                points.push(mean(&points));
             }
             let nearest = scale(a.n, a.off);
             if self.faces.iter().all(|f| dot(f.n, nearest) <= f.off + PLANE_EPS) {
@@ -324,8 +321,8 @@ impl Polyhedron {
             }
             // An element and its inverse are added together, as ids 2k and 2k + 1.
             let Some(partner) = active.iter().position(|e| e.id == a.id ^ 1) else { continue };
-            for &(p, q) in &sides[partner] {
-                let on = |e: &Element, x: V3| (dot(e.n, x) - e.off).abs() < 1e-8;
+            for &(p, q) in &edges[partner] {
+                let on = |e: &Element, x: V3| e.past(x).abs() < 1e-8;
                 out.extend((0..active.len()).filter(|&j| j != partner && on(&active[j], p) && on(&active[j], q)).map(|j| (i, j)));
             }
         }
@@ -338,8 +335,7 @@ impl Polyhedron {
         let mut out: Vec<[f32; 4]> = vec![];
         // With rounding error, a product can be an element that is already a face.
         let same = |p: &[f32; 4], q: &[f32; 4]| (0..4).all(|k| (p[k] - q[k]).abs() < 1e-5);
-        let plane = |n: V3, off: f64| [n[0] as f32, n[1] as f32, n[2] as f32, off as f32];
-        let faces: Vec<_> = active.iter().map(|e| bisector(&e.m)).map(|(n, off, _)| plane(n, off)).collect();
+        let faces: Vec<_> = active.iter().map(|e| pack_v3(e.n, e.off)).collect();
         for (i, j) in self.mismatches(active) {
             // With more rounding error, only the word shows that it is the identity or a face.
             let word = active[i].word.concat(&active[j].word);
@@ -348,7 +344,7 @@ impl Polyhedron {
             }
             let (n, off, cosh) = bisector(&active[i].m.mul(&active[j].m));
             if cosh >= MIN_COSH && self.is_cut_by(n, off) {
-                let plane = plane(n, off);
+                let plane = pack_v3(n, off);
                 if !faces.iter().chain(&out).any(|p| same(p, &plane)) {
                     out.push(plane);
                 }
@@ -357,76 +353,41 @@ impl Polyhedron {
         out
     }
 
-    /// Walks through the copies of D around each edge, which should come back to D
-    /// after one turn.
-    fn check_edges(&self, active: &[Element]) -> Edges {
+    /// Walks through the copies of D around each edge, which should come back to D after one turn. Gives the words
+    /// of all of those turns. If one doesn't, it gives the element that takes D to a copy overlapping it instead,
+    /// unless something else went wrong.
+    fn check_edges(&self, active: &[Element]) -> Result<Vec<Word>, Option<(Approx, Word)>> {
+        let mut words = vec![];
         for f in &self.faces {
             let Some(first) = &f.element else { continue };
-            for (i, &a) in f.polygon.iter().enumerate() {
-                let b = f.polygon[(i + 1) % f.polygon.len()];
-                let Some((start, end)) = clip_to_ball(a, b) else { continue };
-                let x = lerp(start, end, 0.5);
-                // x is the point of the edge as seen from the copy m·D.
-                let mut x = x;
-                let mut m = Approx::ID;
-                let mut word = Word::default();
-                let mut cross = first;
-                let mut closed = false;
-                for _ in 0..MAX_CYCLE {
-                    m = m.mul(&cross.approx());
-                    word = word.concat(&cross.word);
-                    if m.m.is_identity(1e-5) {
-                        closed = true;
-                        break;
-                    }
-                    let (n, off, cosh) = bisector(&m.m);
-                    if cosh < MIN_COSH || self.is_cut_by(n, off) {
-                        return Edges::Overlap(m, word);
-                    }
-                    let back = cross.m.inv();
-                    x = act_klein(&back, x);
-                    let next = active
-                        .iter()
-                        .filter(|e| !e.m.same(&back, 1e-6))
-                        .map(|e| ((dot(e.n, x) - e.off).abs(), e))
-                        .min_by(|a, b| a.0.total_cmp(&b.0));
-                    match next {
-                        Some((distance, e)) if distance < EDGE_EPS => cross = e,
-                        _ => return Edges::Unknown,
-                    }
-                }
-                if !closed {
-                    return Edges::Unknown;
-                }
+            for (start, end) in sides(&f.polygon).filter_map(clip_to_ball) {
+                words.push(self.go_around(lerp(start, end, 0.5), first, active)?);
             }
         }
-        Edges::Fit
+        Ok(words)
     }
 
-    /// The words from going around each edge until that is the identity.
-    pub fn edge_words(&self, active: &[Element]) -> Vec<Word> {
-        let mut out = vec![];
-        for f in &self.faces {
-            let Some(first) = &f.element else { continue };
-            for (i, &a) in f.polygon.iter().enumerate() {
-                let Some((start, end)) = clip_to_ball(a, f.polygon[(i + 1) % f.polygon.len()]) else { continue };
-                let (mut x, mut m, mut word, mut cross) = (lerp(start, end, 0.5), M::ID, Word::default(), first);
-                for _ in 0..MAX_CYCLE {
-                    m = m.mul(&cross.m);
-                    word = word.concat(&cross.word);
-                    if m.is_identity(1e-5) {
-                        out.push(word);
-                        break;
-                    }
-                    let back = cross.m.inv();
-                    x = act_klein(&back, x);
-                    let others = active.iter().filter(|e| !e.m.same(&back, 1e-6));
-                    let Some(next) = others.min_by(|a, b| (dot(a.n, x) - a.off).abs().total_cmp(&(dot(b.n, x) - b.off).abs())) else { break };
-                    cross = next;
-                }
+    /// Does that for the edge that x is on, starting through one of the faces there.
+    fn go_around(&self, mut x: V3, first: &Element, active: &[Element]) -> Result<Word, Option<(Approx, Word)>> {
+        let (mut m, mut word, mut cross) = (Approx::ID, Word::default(), first);
+        for _ in 0..MAX_CYCLE {
+            m = m.mul(&cross.approx());
+            word = word.concat(&cross.word);
+            if m.m.is_identity(1e-5) {
+                return Ok(word);
             }
+            let (n, off, cosh) = bisector(&m.m);
+            if cosh < MIN_COSH || self.is_cut_by(n, off) {
+                return Err(Some((m, word)));
+            }
+            // The same point, as seen from the copy m·D.
+            let back = cross.m.inv();
+            x = act_klein(&back, x);
+            let away = |e: &Element| e.past(x).abs();
+            let others = active.iter().filter(|e| !e.m.same(&back, 1e-6));
+            cross = others.min_by(|a, b| away(a).total_cmp(&away(b))).filter(|e| away(e) < EDGE_EPS).ok_or(None)?;
         }
-        out
+        Err(None)
     }
 
     /// Cuts the outlines of the faces, inside the ball, into short pieces.
@@ -434,22 +395,10 @@ impl Polyhedron {
         const EDGE_PIECES: usize = 20;
         const ARC_PIECE: f64 = PI / 40.0;
         let mut out = vec![];
-        for f in self.faces.iter().filter(|f| f.element.is_some() && f.off < 1.0) {
-            // The plane meets the sphere in a circle, with these axes.
-            let middle = scale(f.n, f.off);
-            let radius = (1.0 - f.off * f.off).sqrt();
-            let e1 = cross(f.n, if f.n[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] });
-            let e1 = scale(e1, 1.0 / dot(e1, e1).sqrt());
-            let e2 = cross(f.n, e1);
-            let on_circle = |angle: f64| {
-                let (y, x) = angle.sin_cos();
-                let d = [0, 1, 2].map(|i| x * e1[i] + y * e2[i]);
-                [0, 1, 2].map(|i| middle[i] + radius * d[i])
-            };
-            let angle = |p: V3| {
-                let d = sub(p, middle);
-                dot(d, e2).atan2(dot(d, e1))
-            };
+        for f in self.faces.iter().filter(|f| f.off < 1.0) {
+            let Some(element) = &f.element else { continue };
+            // Where the plane meets the sphere.
+            let circle = Circle::new(element);
 
             // Anticlockwise, seen from outside.
             let mut polygon = f.polygon.clone();
@@ -459,46 +408,41 @@ impl Polyhedron {
             if area < 0.0 {
                 polygon.reverse();
             }
-            let len = polygon.len();
-            let sides: Vec<(V3, V3)> = (0..len).filter_map(|i| clip_to_ball(polygon[i], polygon[(i + 1) % len])).collect();
+            let edges: Vec<(V3, V3)> = sides(&polygon).filter_map(clip_to_ball).collect();
 
             let mut points: Vec<V3> = vec![];
             let arc = |points: &mut Vec<V3>, from: f64, turn: f64| {
                 let n = (turn / ARC_PIECE).ceil().max(1.0);
-                points.extend((0..n as usize).map(|i| on_circle(from + turn * i as f64 / n)));
+                points.extend((0..n as usize).map(|i| circle.at(from + turn * i as f64 / n)));
             };
-            if sides.is_empty() {
+            if edges.is_empty() {
                 // Either the circle is the whole outline, or the face misses the ball.
-                if !self.faces.iter().all(|g| dot(g.n, middle) <= g.off + PLANE_EPS) {
+                if !self.faces.iter().all(|g| dot(g.n, circle.middle) <= g.off + PLANE_EPS) {
                     continue;
                 }
                 arc(&mut points, 0.0, 2.0 * PI);
             }
-            for (i, &(a, b)) in sides.iter().enumerate() {
+            for (i, &(a, b)) in edges.iter().enumerate() {
                 // Closer together towards the ends, as the Klein model squashes
                 // what is near the sphere.
                 points.extend((0..EDGE_PIECES).map(|k| lerp(a, b, (1.0 - (PI * k as f64 / EDGE_PIECES as f64).cos()) / 2.0)));
-                let next = sides[(i + 1) % sides.len()].0;
-                if dot(sub(b, next), sub(b, next)) < 1e-10 {
-                    continue;
+                let next = edges[(i + 1) % edges.len()].0;
+                if distance_sq(b, next) >= 1e-10 {
+                    let from = circle.angle(b);
+                    arc(&mut points, from, (circle.angle(next) - from).rem_euclid(2.0 * PI));
                 }
-                arc(&mut points, angle(b), (angle(next) - angle(b)).rem_euclid(2.0 * PI));
             }
 
-            let centre = scale(points.iter().fold([0.0; 3], |s, p| [0, 1, 2].map(|i| s[i] + p[i])), 1.0 / points.len() as f64);
-            let pack = |p: V3, w: f64| [p[0] as f32, p[1] as f32, p[2] as f32, w as f32];
-            let point = |p: V3| pack(p, (1.0 - dot(p, p)).max(0.0));
-            for (i, &p) in points.iter().enumerate() {
-                let q = points[(i + 1) % points.len()];
-                out.push(Rim { p: point(p), q: point(q), centre: pack(centre, 0.0), plane: pack(f.n, f.off) });
-            }
+            let point = |p: V3| pack_v3(p, (1.0 - dot(p, p)).max(0.0));
+            let (centre, plane) = (pack_v3(mean(&points), 0.0), pack_v3(f.n, f.off));
+            out.extend(sides(&points).map(|(p, q)| Rim { p: point(p), q: point(q), centre, plane }));
         }
         out
     }
 
     /// Whether none of the polyhedron is outside the closed ball.
     fn is_inside_ball(&self) -> bool {
-        self.faces.iter().flat_map(|f| &f.polygon).all(|&p| dot(p, p).sqrt() < 1.0 + 1e-6)
+        self.faces.iter().flat_map(|f| &f.polygon).all(|&p| length(p) < 1.0 + 1e-6)
     }
 
     /// Points where the polyhedron's edges touch the sphere without crossing it.
@@ -506,23 +450,20 @@ impl Polyhedron {
     pub fn ideal_points(&self, eps: f64) -> Vec<V3> {
         let mut out: Vec<V3> = vec![];
         let mut add = |p: V3| {
-            let r = dot(p, p).sqrt();
+            let r = length(p);
             if (r - 1.0).abs() < eps {
                 let p = scale(p, 1.0 / r);
-                if out.iter().all(|&q| dot(sub(p, q), sub(p, q)) > 1e-8) {
+                if out.iter().all(|&q| distance_sq(p, q) > 1e-8) {
                     out.push(p);
                 }
             }
         };
-        for f in &self.faces {
-            for (i, &a) in f.polygon.iter().enumerate() {
-                let b = f.polygon[(i + 1) % f.polygon.len()];
-                add(a);
-                let ab = sub(b, a);
-                let t = -dot(a, ab) / dot(ab, ab);
-                if t > 0.0 && t < 1.0 {
-                    add(lerp(a, b, t));
-                }
+        for (a, b) in self.faces.iter().flat_map(|f| sides(&f.polygon)) {
+            add(a);
+            let ab = sub(b, a);
+            let t = -dot(a, ab) / dot(ab, ab);
+            if t > 0.0 && t < 1.0 {
+                add(lerp(a, b, t));
             }
         }
         out
@@ -556,7 +497,7 @@ fn grid(steps: &[Step], face_count: usize) -> Vec<u32> {
             v[side / 2] = if side % 2 == 1 { -1.0 } else { 1.0 };
             v[(side / 2 + 1) % 3] = x;
             v[(side / 2 + 2) % 3] = y;
-            scale(v, 1.0 / dot(v, v).sqrt())
+            unit_vector(v)
         };
         let (x, y) = ((2 * p + 1) as f64 * h - 1.0, (2 * q + 1) as f64 * h - 1.0);
         let v = at(x, y);
@@ -654,6 +595,8 @@ pub struct Domain {
     pub surfaces: Surfaces,
     /// What takes the outside of each face into the domain, and its word.
     elements: Vec<(M, Word)>,
+    /// If it is complete, the words from going around each of its edges, which are all relations.
+    pub(crate) edge_words: Vec<Word>,
     /// The domain itself, if it is complete, and the elements of its faces.
     pub(crate) poly: Polyhedron,
     pub(crate) active: Vec<Element>,
@@ -666,12 +609,7 @@ pub(crate) fn pack_spinor(s: &Spinor) -> [f32; 4] {
 }
 
 pub(crate) fn pack(m: &M) -> [f32; 8] {
-    let mut out = [0.0; 8];
-    for i in 0..4 {
-        out[2 * i] = m.0[i].re as f32;
-        out[2 * i + 1] = m.0[i].im as f32;
-    }
-    out
+    flat(m).map(|x| x as f32)
 }
 
 impl Step {
@@ -691,6 +629,8 @@ struct Closure {
     poly: Polyhedron,
     active: Vec<Element>,
     complete: bool,
+    /// See `Domain`.
+    edge_words: Vec<Word>,
     /// The origin is fixed, or nearly, by a non-trivial element.
     bad_base: bool,
     /// The last such element found.
@@ -805,6 +745,7 @@ fn close_up(gens: &[(Approx, Word)], letters: &[M], base: &Approx, max_active: u
 
     let mut tested: HashSet<(u32, u32)> = HashSet::new();
     let mut complete = false;
+    let mut edge_words = vec![];
     // Whether to try every product, as a last check.
     let mut every = false;
     // The polyhedron when all its elements could last be trusted.
@@ -856,14 +797,9 @@ fn close_up(gens: &[(Approx, Word)], letters: &[M], base: &Approx, max_active: u
         }
         // The faces pair up. Check the copies of D around each edge.
         match poly.check_edges(&active) {
-            Edges::Fit => {}
-            Edges::Overlap(m, word) => {
-                if add(&mut poly, m, word) {
-                    continue;
-                }
-                break;
-            }
-            Edges::Unknown => break,
+            Ok(words) => edge_words = words,
+            Err(Some((m, word))) if add(&mut poly, m, word.clone()) => continue,
+            Err(_) => break,
         }
         // Check the faces still generate the group: each generator
         // must reduce to the identity.
@@ -905,7 +841,7 @@ fn close_up(gens: &[(Approx, Word)], letters: &[M], base: &Approx, max_active: u
     active.sort_by(|a, b| a.cosh.total_cmp(&b.cosh));
     let bad_base = fixing.is_some();
     let complete = complete && !bad_base;
-    Closure { poly, active, complete, bad_base, fixing, proof: proof.get() }
+    Closure { poly, active, complete, edge_words, bad_base, fixing, proof: proof.get() }
 }
 
 /// The points of D equivalent to a point on its boundary.
@@ -927,13 +863,13 @@ impl Cycle {
             let (q, path, word) = nodes[i].clone();
             i += 1;
             for e in active {
-                if (dot(e.n, q) - e.off).abs() > 1e-7 {
+                if e.past(q).abs() > 1e-7 {
                     continue;
                 }
                 let next = e.m.inv().mul(&path);
                 let next_word = e.word.inverse().concat(&word);
                 let r = act_klein(&next, p);
-                match nodes.iter().find(|n| dot(sub(n.0, r), sub(n.0, r)) < 1e-10) {
+                match nodes.iter().find(|n| distance_sq(n.0, r) < 1e-10) {
                     Some((_, other, other_word)) => {
                         let m = other.inv().mul(&next);
                         if !m.is_identity(1e-6) && !loops.iter().any(|f| f.0.same(&m, 1e-6)) {
@@ -961,8 +897,7 @@ fn cusp_elements(p: V3, active: &[Element]) -> Vec<(M, Word)> {
 /// Adds points until there are `count`, or they run out, each as far as possible from
 /// those already there.
 fn spread(out: &mut Vec<Spinor>, from: &[Spinor], count: usize) {
-    let gap = |a: &Spinor, b: &Spinor| (a[0] * b[1] - a[1] * b[0]).norm_sq();
-    let mut gaps: Vec<f64> = from.iter().map(|p| out.iter().map(|q| gap(p, q)).fold(f64::INFINITY, f64::min)).collect();
+    let mut gaps: Vec<f64> = from.iter().map(|p| out.iter().map(|q| gap(*p, *q)).fold(f64::INFINITY, f64::min)).collect();
     while out.len() < count {
         let Some(next) = (0..from.len()).max_by(|&a, &b| gaps[a].total_cmp(&gaps[b])) else { break };
         if gaps[next] < 1e-12 {
@@ -970,7 +905,7 @@ fn spread(out: &mut Vec<Spinor>, from: &[Spinor], count: usize) {
         }
         out.push(from[next]);
         for (g, p) in gaps.iter_mut().zip(from) {
-            *g = g.min(gap(p, &from[next]));
+            *g = g.min(gap(*p, from[next]));
         }
     }
 }
@@ -1002,7 +937,7 @@ impl Sample {
 
     /// The squared distance from u to γ⁻¹t, times something that only depends on u.
     fn distance(&self, t: &Spinor) -> f64 {
-        (self.s[0] * t[1] - self.s[1] * t[0]).norm_sq() / norm_sq(self.back.apply(*t))
+        gap(self.s, *t) / norm_sq(self.back.apply(*t))
     }
 }
 
@@ -1035,15 +970,7 @@ fn choose_points(fixed: Vec<Spinor>, keep: usize, active: &[Element], samples: u
             (t, v, e.m.inv())
         })
         .collect();
-    let samples: Vec<Sample> = (0..samples)
-        .filter_map(|i| {
-            // Evenly spread on the sphere, along a spiral.
-            let z = 1.0 - (2 * i + 1) as f64 / samples as f64;
-            let (y, x) = (i as f64 * PI * (3.0 - 5f64.sqrt())).sin_cos();
-            let r = (1.0 - z * z).sqrt();
-            Sample::new([r * x, r * y, z], &faces)
-        })
-        .collect();
+    let samples: Vec<Sample> = spiral(samples).filter_map(|u| Sample::new(u, &faces)).collect();
     if !all.is_empty() {
         // For each sample, its nearest limit point, and how far that and the nearest
         // one chosen are.
@@ -1109,7 +1036,7 @@ impl Domain {
         // If the entries are huge, the determinant is only rounding error, and the
         // generator may have been left out as singular.
         let has_det = |m: &M| {
-            let det = m.det().norm_sq().sqrt();
+            let det = m.det().size();
             det.is_finite() && 8.0 * f64::EPSILON * m.size().powi(2) <= 1e-3 * det.max(1e-10)
         };
         let not_discrete = |proof: Proof| {
@@ -1203,7 +1130,7 @@ impl Domain {
         domain
     }
 
-    fn from_closure(Closure { poly, mut active, complete, bad_base, .. }: Closure, base: M, rough: bool) -> Domain {
+    fn from_closure(Closure { poly, mut active, complete, edge_words, bad_base, .. }: Closure, base: M, rough: bool) -> Domain {
         if rough {
             active.truncate(MAX_ROUGH_FACES);
         }
@@ -1258,7 +1185,9 @@ impl Domain {
             }
         }
 
-        let surfaces = if !rough && !bad_base { surfaces(&active) } else { Surfaces::default() };
+        // Whether the polyhedron is worth drawing.
+        let clear = !rough && !bad_base;
+        let surfaces = if clear { surfaces(&active) } else { Surfaces::default() };
         Domain {
             grid: grid(&steps, face_count),
             cancellations: cancellations(&words.0, &steps[..face_count].iter().map(|s| s.word).collect::<Vec<_>>()),
@@ -1270,19 +1199,15 @@ impl Domain {
             complete,
             full,
             cusp_count,
-            outline: if !rough && !bad_base { poly.outline() } else { vec![] },
-            cuts: if !complete && !rough && !bad_base { poly.next_cuts(&active) } else { vec![] },
+            outline: if clear { poly.outline() } else { vec![] },
+            cuts: if clear && !complete { poly.next_cuts(&active) } else { vec![] },
             openings: surfaces.openings(),
             surfaces,
             elements: active.iter().map(|e| (e.m.inv(), e.word.clone())).collect(),
+            edge_words,
             poly,
             active,
-            faces: vec![],
-            letters: vec![],
-            proof: None,
-            imprecise: false,
-            class: None,
-            guess: None,
+            ..Domain::default()
         }
     }
 }

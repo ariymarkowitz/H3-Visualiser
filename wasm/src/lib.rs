@@ -3,8 +3,8 @@
 //! src/lib/core/core.ts is the other side of it.
 //!
 //! Usage: write matrices to `input_ptr` as (re, im) pairs, row by row, call a
-//! build function, then read its results through the pointer functions. Results
-//! are valid until the next build.
+//! build function, then read its results from `part_ptr` and `part_len`. They are
+//! valid until the next build.
 
 pub mod actions;
 pub mod classify;
@@ -29,11 +29,9 @@ pub mod walk;
 pub mod word;
 
 use actions::Action;
-use discrete::Proof;
 use domain::Domain;
 use drop::{land, Crossing};
 use frames::{Rows, Scene};
-use guess::Guess;
 use inside::Inside;
 use math::{c, M};
 use std::cell::RefCell;
@@ -81,32 +79,47 @@ fn bytes<T>(data: &[T]) -> (*const u8, usize) {
     (data.as_ptr().cast(), std::mem::size_of_val(data))
 }
 
-impl Camera {
-    fn part(&self, i: usize) -> (*const u8, usize) {
-        match i {
-            0 => bytes(&self.place),
-            1 => bytes(&self.rows.exits),
-            2 => bytes(&self.rows.steps),
-            3 => bytes(&self.ranges),
-            _ => bytes(&self.lists),
-        }
-    }
-}
-
-fn inside_part(s: &Inside, i: usize) -> (*const u8, usize) {
-    match i {
-        0 => bytes(&s.frames),
-        1 => bytes(&s.pieces),
-        2 => bytes(&s.neighbors),
-        3 => bytes(&s.exits),
-        4 => bytes(&s.steps),
-        5 => bytes(&s.nearby),
-        6 => bytes(&s.sky),
-        7 => bytes(&s.ruler),
-        8 => bytes(&s.signs),
-        9 => bytes(&s.walls),
-        10 => bytes(&s.scene),
-        _ => bytes(&s.other),
+/// A part of the results: where it is, and its size in bytes. Matches PARTS in src/lib/core/wasm.ts.
+fn part(s: &State, group: usize, i: usize) -> (*const u8, usize) {
+    let State { tree, domain, inside, camera, .. } = s;
+    match group {
+        0 => [bytes(&tree.gpu_vertices), bytes(tree.edges()), bytes(&s.generators)][i],
+        1 => [
+            bytes(&domain.steps),
+            bytes(&domain.words),
+            bytes(&domain.cancellations),
+            bytes(&domain.grid),
+            bytes(&domain.points),
+            bytes(&domain.letters),
+            bytes(&domain.outline),
+            bytes(&domain.openings),
+            bytes(&domain.cuts),
+            bytes(&s.faces),
+            bytes(s.class.as_bytes()),
+            bytes(&domain.base),
+        ][i],
+        2 => [
+            bytes(&inside.frames),
+            bytes(&inside.pieces),
+            bytes(&inside.neighbors),
+            bytes(&inside.exits),
+            bytes(&inside.steps),
+            bytes(&inside.nearby),
+            bytes(&inside.sky),
+            bytes(&inside.ruler),
+            bytes(&inside.signs),
+            bytes(&inside.walls),
+            bytes(&inside.scene),
+            bytes(&inside.other),
+        ][i],
+        3 => bytes(&s.path),
+        _ => [
+            bytes(&camera.place),
+            bytes(&camera.rows.exits),
+            bytes(&camera.rows.steps),
+            bytes(&camera.ranges),
+            bytes(&camera.lists),
+        ][i],
     }
 }
 
@@ -136,63 +149,24 @@ macro_rules! getters {
 
 getters! {
     input_ptr: *mut f64 = |s| s.input.as_mut_ptr();
-
-    vertices_ptr: *const [f32; 4] = |s| s.tree.gpu_vertices.as_ptr();
-    vertex_count: usize = |s| s.tree.gpu_vertices.len();
-    edges_ptr: *const [u32; 2] = |s| s.tree.edges().as_ptr();
-    edge_count: usize = |s| s.tree.edges().len();
-    generators_ptr: *const [f32; 2] = |s| s.generators.as_ptr();
-    generator_count: usize = |s| s.generators.len();
     tree_truncated: bool = |s| s.tree.truncated;
-
-    steps_ptr: *const domain::Step = |s| s.domain.steps.as_ptr();
-    step_count: usize = |s| s.domain.steps.len();
     face_count: usize = |s| s.domain.face_count;
-    words_ptr: *const u32 = |s| s.domain.words.as_ptr();
-    word_count: usize = |s| s.domain.words.len();
-    cancellations_ptr: *const u32 = |s| s.domain.cancellations.as_ptr();
-    cancellation_count: usize = |s| s.domain.cancellations.len();
-    grid_ptr: *const u32 = |s| s.domain.grid.as_ptr();
-    grid_count: usize = |s| s.domain.grid.len();
-    points_ptr: *const [f32; 4] = |s| s.domain.points.as_ptr();
-    point_count: usize = |s| s.domain.points.len();
-    letters_ptr: *const walk::Letter = |s| s.domain.letters.as_ptr();
-    letter_count: usize = |s| s.domain.letters.len();
-    outline_ptr: *const domain::Rim = |s| s.domain.outline.as_ptr();
-    outline_count: usize = |s| s.domain.outline.len();
-    openings_ptr: *const openings::Opening = |s| s.domain.openings.as_ptr();
-    opening_count: usize = |s| s.domain.openings.len();
-    cuts_ptr: *const [f32; 4] = |s| s.domain.cuts.as_ptr();
-    cut_count: usize = |s| s.domain.cuts.len();
-    faces_ptr: *const [f64; 18] = |s| s.faces.as_ptr();
-    faces_len: usize = |s| s.faces.len();
-    path_ptr: *const f64 = |s| s.path.as_ptr();
-    path_len: usize = |s| s.path.len();
-    base_ptr: *const f32 = |s| s.domain.base.as_ptr();
     domain_complete: bool = |s| s.domain.complete;
-    // 0 if there is none.
-    indiscrete_proof: u32 = |s| match s.domain.proof {
-        None => 0,
-        Some(Proof::Jorgensen) => 1,
-        Some(Proof::Rotation) => 2,
-        Some(Proof::Translations) => 3,
-        Some(Proof::FixedPoint) => 4,
-    };
-    // 0 if there is none.
-    group_guess: u32 = |s| match s.domain.guess {
-        None => 0,
-        Some(Guess::GeometricallyFinite) => 1,
-        Some(Guess::SinglyDegenerate) => 2,
-        Some(Guess::DoublyDegenerate) => 3,
-        Some(Guess::FullLimitSet) => 4,
-        Some(Guess::PartLimitSet) => 5,
-        Some(Guess::GeometricallyInfinite) => 6,
-        Some(Guess::OneDegenerateEnd) => 7,
-    };
-    class_ptr: *const u8 = |s| s.class.as_ptr();
-    class_len: usize = |s| s.class.len();
     domain_imprecise: bool = |s| s.domain.imprecise;
     limit_set_full: bool = |s| s.domain.full;
+    // The number of the proof or guess, from 1, or 0 if there is none.
+    indiscrete_proof: u32 = |s| s.domain.proof.map_or(0, |proof| proof as u32 + 1);
+    group_guess: u32 = |s| s.domain.guess.map_or(0, |guess| guess as u32 + 1);
+}
+
+/// A part of the results, by its place in `part`.
+#[no_mangle]
+pub extern "C" fn part_ptr(group: usize, i: usize) -> *const u8 {
+    with(|s| part(s, group, i).0)
+}
+#[no_mangle]
+pub extern "C" fn part_len(group: usize, i: usize) -> usize {
+    with(|s| part(s, group, i).1)
 }
 
 #[no_mangle]
@@ -283,16 +257,6 @@ pub extern "C" fn cross_edge(count: usize, entry: usize, re: f64, im: f64, any: 
     })
 }
 
-/// The parts are in the order of `inside_part`. The size is in bytes.
-#[no_mangle]
-pub extern "C" fn inside_ptr(part: usize) -> *const u8 {
-    with(|s| inside_part(&s.inside, part).0)
-}
-#[no_mangle]
-pub extern "C" fn inside_len(part: usize) -> usize {
-    with(|s| inside_part(&s.inside, part).1)
-}
-
 /// Makes room for this many numbers of input for the camera.
 #[no_mangle]
 pub extern "C" fn camera_input(count: usize) -> *mut f64 {
@@ -319,14 +283,4 @@ pub extern "C" fn camera_move() -> usize {
         (camera.rows, camera.ranges, camera.start, camera.lists) = scene.camera(&place);
         camera.start
     })
-}
-
-/// The parts are in the order of `Camera::part`. The size is in bytes.
-#[no_mangle]
-pub extern "C" fn camera_ptr(part: usize) -> *const u8 {
-    with(|s| s.camera.part(part).0)
-}
-#[no_mangle]
-pub extern "C" fn camera_len(part: usize) -> usize {
-    with(|s| s.camera.part(part).1)
 }

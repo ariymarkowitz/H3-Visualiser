@@ -56,10 +56,6 @@ struct Limit {
 // Which steps to try in each cell of a grid on the sphere. See `grid` in domain.rs.
 @group(0) @binding(8) var<storage, read> grid: array<u32>;
 
-fn cmul(a: vec2f, b: vec2f) -> vec2f {
-  return vec2f(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
-}
-
 struct Mat { ab: vec4f, cd: vec4f }
 
 fn apply(m: Mat, s: vec4f) -> vec4f {
@@ -180,8 +176,7 @@ fn productColor(product: ptr<function, Product>) -> vec3f {
     }
   }
   if (found == 0u) { return frame.foreground; }
-  let light = exp(color);
-  return select(1.055 * pow(light, vec3f(1.0 / 2.4)) - 0.055, 12.92 * light, light <= vec3f(0.0031308));
+  return fromLogs(color);
 }
 
 // The cell of the grid that a point of the sphere is in. Matches `grid` in domain.rs.
@@ -284,45 +279,27 @@ fn line(color: vec3f, d: f32, u: vec3f, facing: f32) -> vec4f {
   return vec4f(fog(color, u, 0.5) * alpha, alpha);
 }
 
-@vertex
-fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-  return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
-}
-
 struct Sides {
   @location(0) front: vec4f,
   @location(1) back: vec4f,
 }
 
-// Where the view ray through a pixel meets the sphere.
-struct Hits {
-  // Distances along the view direction, which are negative behind the eye.
-  near: f32,
-  far: f32,
-  ray: vec3f,
-  // Cosine of the angle between the ray and the sphere's normal.
-  facing: f32,
-}
-
-fn castRay(position: vec2f) -> Hits {
-  var out = Hits(-1.0, -1.0, vec3f(0.0), 0.0);
-  let offset = (position / limit.scale - frame.viewport / 2.0) * frame.pixel;
-  let ray = frame.forward + offset.x * frame.right - offset.y * frame.up;
-  let a = dot(ray, ray);
-  let b = dot(ray, frame.eye);
-  let disc = b * b - a * frame.outside;
-  if (disc <= 0.0 || limit.pointCount == 0u) { return out; }
-  let root = sqrt(disc);
-  // Avoids cancellation when the eye is close to the sphere.
-  return Hits(frame.outside / (root - b), (root - b) / a, ray, root / sqrt(a));
+// Where a pixel is on the sphere, unless there is nothing to draw there.
+fn hitsAt(position: vec4f) -> Hits {
+  var hits = castRay(position.xy / limit.scale);
+  if (limit.pointCount == 0u) {
+    hits.near = -1.0;
+    hits.far = -1.0;
+  }
+  return hits;
 }
 
 @fragment
 fn fragment(@builtin(position) position: vec4f) -> Sides {
   var out: Sides;
-  let hits = castRay(position.xy);
-  if (hits.near > 0.0) { out.front = surface(normalize(frame.eye + hits.near * hits.ray), hits.near, hits.facing); }
-  if (hits.far > 0.0) { out.back = surface(normalize(frame.eye + hits.far * hits.ray), hits.far, hits.facing); }
+  let hits = hitsAt(position);
+  if (hits.near > 0.0) { out.front = surface(hits.front, hits.near, hits.facing); }
+  if (hits.far > 0.0) { out.back = surface(hits.back, hits.far, hits.facing); }
   return out;
 }
 
@@ -334,20 +311,8 @@ const STORED_RANGE = 24.0;
 @group(0) @binding(4) var stored: texture_cube<f32>;
 @group(0) @binding(5) var stored_sampler: sampler;
 
-struct FaceVarying {
-  @builtin(position) position: vec4f,
-  @location(0) uv: vec2f,
-  @location(1) @interpolate(flat) face: u32,
-}
-
-@vertex
-fn storeVertex(@builtin(vertex_index) i: u32, @builtin(instance_index) face: u32) -> FaceVarying {
-  let p = vec2f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0);
-  return FaceVarying(vec4f(p, 0.0, 1.0), vec2f(p.x, -p.y), face);
-}
-
 @fragment
-fn storeFragment(in: FaceVarying) -> @location(0) vec4f {
+fn storeFragment(in: CubeVarying) -> @location(0) vec4f {
   let texel = dpdx(in.uv.x);
   let u = in.uv.x;
   let v = in.uv.y;
@@ -379,9 +344,9 @@ fn storedSurface(u: vec3f, depth: f32, facing: f32) -> vec4f {
 @fragment
 fn storedFragment(@builtin(position) position: vec4f) -> Sides {
   var out: Sides;
-  let hits = castRay(position.xy);
-  if (hits.near > 0.0) { out.front = storedSurface(normalize(frame.eye + hits.near * hits.ray), hits.near, hits.facing); }
-  if (hits.far > 0.0) { out.back = storedSurface(normalize(frame.eye + hits.far * hits.ray), hits.far, hits.facing); }
+  let hits = hitsAt(position);
+  if (hits.near > 0.0) { out.front = storedSurface(hits.front, hits.near, hits.facing); }
+  if (hits.far > 0.0) { out.back = storedSurface(hits.back, hits.far, hits.facing); }
   return out;
 }
 
@@ -397,8 +362,8 @@ fn densitySurface(u: vec3f) -> vec4f {
 @fragment
 fn densityFragment(@builtin(position) position: vec4f) -> Sides {
   var out: Sides;
-  let hits = castRay(position.xy);
-  if (hits.near > 0.0) { out.front = densitySurface(normalize(frame.eye + hits.near * hits.ray)); }
-  if (hits.far > 0.0) { out.back = densitySurface(normalize(frame.eye + hits.far * hits.ray)); }
+  let hits = hitsAt(position);
+  if (hits.near > 0.0) { out.front = densitySurface(hits.front); }
+  if (hits.far > 0.0) { out.back = densitySurface(hits.back); }
   return out;
 }

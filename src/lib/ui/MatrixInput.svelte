@@ -1,9 +1,7 @@
-<script lang="ts" module>
-  import { type CMat } from '../math/math'
-  import ComplexInput from './ComplexInput.svelte'
-</script>
-
 <script lang="ts">
+  import type { CMat } from '../math/math'
+  import ComplexInput from './ComplexInput.svelte'
+
   type MatrixInputProps = {
     value: CMat
     // The entry that is selected, if any.
@@ -45,12 +43,12 @@
     height: var(--matrix-height);
 
     input {
-        background: none;
-        color: inherit;
-        border: 1px dashed var(--ui-border);
-        padding: 2px;
-        text-align: center;
-      }
+      background: none;
+      color: inherit;
+      border: 1px dashed var(--ui-border);
+      padding: 2px;
+      text-align: center;
+    }
 
     input:focus, input.selected {
       border-color: var(--ui-focusBorder);

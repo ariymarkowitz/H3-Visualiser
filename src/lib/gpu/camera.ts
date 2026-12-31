@@ -8,6 +8,24 @@ const MAX_HEIGHT = 12
 // Decay constant (ms) of the rotation after a drag is let go.
 const GLIDE_MS = 110
 
+export interface Point {
+  x: number
+  y: number
+}
+
+export const gap = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
+
+// How much closer together two fingers get when one of them moves.
+export const pinched = (last: Point, now: Point, other: Point) => Math.max(gap(last, other), 1) / Math.max(gap(now, other), 1)
+
+// The log of how much to zoom out by.
+export function scrolled(e: WheelEvent): number {
+  // Lines, for mice that report them, are about 16 pixels.
+  const pixels = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 * e.deltaY : e.deltaY
+  // Trackpad pinches arrive as small wheel events with ctrl set.
+  return Math.min(Math.max(pixels, -120), 120) * (e.ctrlKey ? 0.01 : 0.002)
+}
+
 function rotate(v: Vec3, axis: Vec3, angle: number): Vec3 {
   // Rodrigues' formula, for v perpendicular to axis.
   return vadd(vrmul(v, Math.cos(angle)), vrmul(vcross(axis, v), Math.sin(angle)))
@@ -24,7 +42,7 @@ export class OrbitCamera {
 
   #element: HTMLElement
   #onchange: () => void
-  #pointers = new Map<number, { x: number; y: number }>()
+  #pointers = new Map<number, Point>()
   #velocity = { x: 0, y: 0 }
   #lastMove = 0
   #abort = new AbortController()
@@ -52,15 +70,14 @@ export class OrbitCamera {
     return vrmul(this.forward, -this.distance)
   }
 
-  // Continues the rotation after a drag. Returns whether it is still moving.
-  update(dt: number): boolean {
+  // Continues the rotation after a drag.
+  update(dt: number) {
     const { x, y } = this.#velocity
-    if (this.#pointers.size > 0 || Math.hypot(x, y) < 0.005) return false
+    if (this.#pointers.size > 0 || Math.hypot(x, y) < 0.005) return
     const decay = Math.exp(-dt / GLIDE_MS)
     const distance = GLIDE_MS * (1 - decay)
     this.#turn(x * distance, y * distance)
     this.#velocity = { x: x * decay, y: y * decay }
-    return true
   }
 
   // Stops it turning after a drag.
@@ -101,13 +118,9 @@ export class OrbitCamera {
     const last = this.#pointers.get(e.pointerId)
     if (!last) return
     const now = { x: e.clientX, y: e.clientY }
-    const others = [...this.#pointers].filter(([id]) => id !== e.pointerId).map(([, p]) => p)
+    const other = [...this.#pointers].find(([id]) => id !== e.pointerId)?.[1]
     this.#pointers.set(e.pointerId, now)
-    if (others.length > 0) {
-      const gap = (p: { x: number; y: number }) => Math.max(Math.hypot(p.x - others[0].x, p.y - others[0].y), 1)
-      this.#zoom(gap(last) / gap(now))
-      return
-    }
+    if (other) return this.#zoom(pinched(last, now, other))
     const [dx, dy] = [now.x - last.x, now.y - last.y]
     const dt = Math.max(e.timeStamp - this.#lastMove, 1)
     this.#lastMove = e.timeStamp
@@ -127,9 +140,6 @@ export class OrbitCamera {
   #wheel = (e: WheelEvent) => {
     if (!this.enabled) return
     e.preventDefault()
-    // Lines, for mice that report them, are about 16 pixels.
-    const pixels = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 * e.deltaY : e.deltaY
-    // Trackpad pinches arrive as small wheel events with ctrl set.
-    this.#zoom(Math.exp(Math.min(Math.max(pixels, -120), 120) * (e.ctrlKey ? 0.01 : 0.002)))
+    this.#zoom(Math.exp(scrolled(e)))
   }
 }

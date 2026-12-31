@@ -1,13 +1,11 @@
 import { CoreWorker, packMatrices, unpackMatrices, type Action, type ActionRequest, type ActionResult } from './core/core'
-import { cequal, type CMat } from './math/math'
+import { allEqual, type CMat } from './math/math'
 
 const FAILED: Record<Action, string> = {
   pinch: 'No tubes to pinch',
   simplify: 'Already as short as possible',
   drop: 'Can’t get to one from here',
 }
-
-const same = (a: CMat[], b: CMat[]) => a.length === b.length && a.every((m, i) => m.every((z, j) => cequal(z, b[i][j])))
 
 // Finds paths to move the generators along in Rust, and gives them to `follow`.
 export function useActions(read: () => CMat[], follow: (path: CMat[][]) => void) {
@@ -20,10 +18,10 @@ export function useActions(read: () => CMat[], follow: (path: CMat[][]) => void)
     if (asked) return
     worker ??= new CoreWorker(({ action, matrices, path: data }) => {
       // It could have been stopped, and then asked about something else.
-      if (!asked || action !== asked.action || !same(unpackMatrices(matrices), asked.gens)) return
+      if (!asked || action !== asked.action || !allEqual(unpackMatrices(matrices), asked.gens)) return
       const { gens } = asked
       asked = undefined
-      if (!same(gens, read())) return
+      if (!allEqual(gens, read())) return
       const all = unpackMatrices(data)
       const count = gens.length
       if (all.length === 0) failed = { gens, message: FAILED[action] }
@@ -44,7 +42,7 @@ export function useActions(read: () => CMat[], follow: (path: CMat[][]) => void)
     // What it is doing, or why it couldn't.
     get message() {
       if (asked) return 'Finding a path…'
-      return failed && same(failed.gens, read()) ? failed.message : undefined
+      return failed && allEqual(failed.gens, read()) ? failed.message : undefined
     },
   }
 }

@@ -122,9 +122,8 @@ fn follow(
     }
     let total = if total.trace().re < 0.0 { M(total.0.map(|z| -z)) } else { total };
     let [a, b, c, d] = total.0;
-    let one = M::ID.0[0];
-    let turn = M([a - one, b, c, d - one]);
-    if turn.trace().norm_sq().sqrt() > 1e-5 {
+    let turn = M([a - ONE, b, c, d - ONE]);
+    if turn.trace().size() > 1e-5 {
         return None;
     }
     let point = fixed_point(&turn);

@@ -1,4 +1,4 @@
-import type { Core } from './wasm'
+import { views, type Core } from './wasm'
 
 // Works out what can be seen from places inside the quotient. It is needed for each picture, so this is
 // for the main thread.
@@ -25,10 +25,6 @@ export class Camera {
   // until the next time.
   move(place: number[]) {
     this.#input(place)
-    const start = this.#core.camera_move()
-    const [frame, exits, steps, ranges, lists] = [0, 1, 2, 3, 4].map(i => (
-      new Uint32Array(this.#core.memory.buffer, this.#core.camera_ptr(i), this.#core.camera_len(i) / 4) as Uint32Array<ArrayBuffer>
-    ))
-    return { frame, exits, steps, ranges, start, lists }
+    return { start: this.#core.camera_move(), ...views(this.#core, 'camera') }
   }
 }

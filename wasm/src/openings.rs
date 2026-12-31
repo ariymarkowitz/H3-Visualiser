@@ -37,30 +37,29 @@ const TOUCH_EPS: f64 = 1e-8;
 /// How different two copies of the same element can be, relative to its size.
 const SAME_EPS: f64 = 1e-6;
 
-struct Circle {
+/// Where the plane of a face meets the sphere.
+pub(crate) struct Circle {
     m: M,
     n: V3,
     off: f64,
-    middle: V3,
+    pub middle: V3,
     radius: f64,
     e1: V3,
     e2: V3,
 }
 
 impl Circle {
-    fn new(e: &Element) -> Circle {
-        let (n, off) = (e.n, e.off);
-        let e1 = cross(n, if n[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] });
-        let e1 = scale(e1, 1.0 / dot(e1, e1).sqrt());
-        Circle { m: e.m, n, off, middle: scale(n, off), radius: (1.0 - off * off).sqrt(), e1, e2: cross(n, e1) }
+    pub fn new(&Element { m, n, off, .. }: &Element) -> Circle {
+        let [e1, e2] = across(n);
+        Circle { m, n, off, middle: scale(n, off), radius: (1.0 - off * off).sqrt(), e1, e2 }
     }
 
-    fn at(&self, angle: f64) -> V3 {
+    pub fn at(&self, angle: f64) -> V3 {
         let (y, x) = angle.sin_cos();
         [0, 1, 2].map(|i| self.middle[i] + self.radius * (x * self.e1[i] + y * self.e2[i]))
     }
 
-    fn angle(&self, p: V3) -> f64 {
+    pub fn angle(&self, p: V3) -> f64 {
         let d = sub(p, self.middle);
         dot(d, self.e2).atan2(dot(d, self.e1))
     }
@@ -102,11 +101,6 @@ struct Arc {
     turn: f64,
 }
 
-fn distance(a: V3, b: V3) -> f64 {
-    let d = sub(a, b);
-    dot(d, d).sqrt()
-}
-
 /// Which arc of a circle has the point at this angle.
 fn arc_at(arcs: &[Arc], circle: usize, angle: f64) -> Option<usize> {
     arcs.iter().position(|a| a.circle == circle && (angle - a.from).rem_euclid(TAU) <= a.turn)
@@ -118,6 +112,11 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
         i = parent[i];
     }
     i
+}
+
+fn join(parent: &mut [usize], i: usize, j: usize) {
+    let (a, b) = (find(parent, i), find(parent, j));
+    parent[a] = b;
 }
 
 /// The surfaces at infinity of the quotient, which the openings are glued together into.
@@ -153,11 +152,10 @@ pub(crate) fn surfaces(active: &[Element]) -> Surfaces {
     for i in 0..arcs.len() {
         let next = (0..arcs.len())
             .filter(|&j| arcs[j].circle != arcs[i].circle)
-            .map(|j| (distance(ends[i].1, ends[j].0), j))
+            .map(|j| (distance_sq(ends[i].1, ends[j].0), j))
             .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, j)) = next.filter(|n| n.0 < ROUGHLY) {
-            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-            parent[a] = b;
+        if let Some((_, j)) = next.filter(|n| n.0 < ROUGHLY * ROUGHLY) {
+            join(&mut parent, i, j);
         }
     }
     // An opening can also have holes. Going straight across it leads from one arc to another.
@@ -165,8 +163,7 @@ pub(crate) fn surfaces(active: &[Element]) -> Surfaces {
         for part in [0.1, 0.37, 0.5, 0.63, 0.9] {
             let circle = &circles[arcs[i].circle];
             let x = circle.at(arcs[i].from + part * arcs[i].turn);
-            let away = sub(scale(x, circle.off), circle.n);
-            let away = scale(away, 1.0 / dot(away, away).sqrt());
+            let away = unit_vector(sub(scale(x, circle.off), circle.n));
             let reach = |c: &Circle| {
                 let (a, b) = (dot(c.n, x), dot(c.n, away));
                 let most = a.hypot(b);
@@ -180,8 +177,7 @@ pub(crate) fn surfaces(active: &[Element]) -> Surfaces {
             let Some((t, j)) = first else { continue };
             let y = [0, 1, 2].map(|k| x[k] * t.cos() + away[k] * t.sin());
             if let Some(k) = arc_at(&arcs, j, circles[j].angle(y)) {
-                let (a, b) = (find(&mut parent, i), find(&mut parent, k));
-                parent[a] = b;
+                join(&mut parent, i, k);
             }
         }
     }
@@ -200,13 +196,12 @@ pub(crate) fn surfaces(active: &[Element]) -> Surfaces {
         let (start, end) = (act_klein(&back, ends[i].1), act_klein(&back, ends[i].0));
         let fits = |j: &usize| {
             let whole = arcs[i].turn >= TAU && arcs[*j].turn >= TAU;
-            whole || distance(ends[*j].0, start).max(distance(ends[*j].1, end)) < ROUGHLY
+            whole || distance_sq(ends[*j].0, start).max(distance_sq(ends[*j].1, end)) < ROUGHLY * ROUGHLY
         };
         let pair = pair.map(|p| p.1);
         match pair.and_then(|c| (0..arcs.len()).filter(|&j| arcs[j].circle == c).find(fits)) {
             Some(j) => {
-                let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-                parent[a] = b;
+                join(&mut parent, i, j);
             }
             None => loose.push((i, pair)),
         }
@@ -218,8 +213,7 @@ pub(crate) fn surfaces(active: &[Element]) -> Surfaces {
         let Some(circle) = pair else { continue };
         let middle = act_klein(&circles[arcs[i].circle].m.inv(), circles[arcs[i].circle].at(arcs[i].from + arcs[i].turn / 2.0));
         if let Some(j) = arc_at(&arcs, circle, circles[circle].angle(middle)) {
-            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-            parent[a] = b;
+            join(&mut parent, i, j);
         }
     }
     let surface = (0..arcs.len()).map(|i| find(&mut parent, i)).collect();
@@ -255,8 +249,4 @@ impl Surfaces {
         let (circle, _) = self.circles.iter().map(away).enumerate().min_by(|a, b| a.1.total_cmp(&b.1)).filter(|c| c.1 >= 0.0)?;
         arc_at(&self.arcs, circle, self.circles[circle].angle(v)).map(|k| self.surface[k])
     }
-}
-
-fn pack_v3(v: V3, w: f64) -> [f32; 4] {
-    [v[0] as f32, v[1] as f32, v[2] as f32, w as f32]
 }

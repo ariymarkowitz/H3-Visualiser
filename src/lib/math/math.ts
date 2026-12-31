@@ -19,7 +19,7 @@ export function csub(a: Complex, b: Complex): Complex {
   return complex(a.re - b.re, a.im - b.im)
 }
 
-export function cneg(a: Complex): Complex {
+function cneg(a: Complex): Complex {
   return complex(-a.re, -a.im)
 }
 
@@ -27,7 +27,7 @@ export function cconj(a: Complex): Complex {
   return complex(a.re, -a.im)
 }
 
-export function cdot(a: Complex, b: Complex): number {
+function cdot(a: Complex, b: Complex): number {
   return a.re * b.re + a.im * b.im
 }
 
@@ -35,38 +35,34 @@ export function cnormsq(a: Complex): number {
   return cdot(a, a)
 }
 
-export function cnorm(a: Complex): number {
+function cnorm(a: Complex): number {
   return Math.hypot(a.re, a.im)
 }
 
-export function cdiv(a: Complex, b: Complex): Complex {
+function cdiv(a: Complex, b: Complex): Complex {
   const n = cnormsq(b)
-  return complex((a.re * b.re + a.im * b.im) / n, (b.re * a.im - b.im * a.re) / n)
+  return complex(cdot(a, b) / n, (b.re * a.im - b.im * a.re) / n)
 }
 
 export function crmul(a: Complex, b: number): Complex {
   return complex(a.re * b, a.im * b)
 }
 
-export function crdiv(a: Complex, b: number): Complex {
+function crdiv(a: Complex, b: number): Complex {
   return complex(a.re / b, a.im / b)
 }
 
 // csqrt has two branches: purely-imaginary axis (z.re≤0, z.im=0) avoids
 // cancellation in the general formula.
-export function csqrt(z: Complex): Complex {
+function csqrt(z: Complex): Complex {
   if (z.im === 0 && z.re <= 0) return complex(0, Math.sqrt(-z.re))
   const r = cnorm(z)
   const mul = Math.sqrt(0.5 / (r + z.re))
   return complex((z.re + r) * mul, z.im * mul)
 }
 
-export function csqr(a: Complex): Complex {
+function csqr(a: Complex): Complex {
   return cmul(a, a)
-}
-
-export function cIsOne(a: Complex, e = 0) {
-  return Math.abs(a.re - 1) <= e && Math.abs(a.im) <= e
 }
 
 export function cIsZero(a: Complex, e = 0) {
@@ -82,11 +78,9 @@ export function cEqualOpt(a: Complex | undefined, b: Complex | undefined) {
   return cequal(a, b)
 }
 
-export function cpow(z: Complex, exp: number) {
-  const r = cnorm(z)
-  const newtheta = Math.atan2(z.im, z.re)*exp
-  const newr = r**exp
-  return complex(newr * Math.cos(newtheta), newr * Math.sin(newtheta))
+function cpow(z: Complex, exp: number) {
+  const theta = Math.atan2(z.im, z.re) * exp
+  return crmul(complex(Math.cos(theta), Math.sin(theta)), cnorm(z) ** exp)
 }
 
 export type CMat = [Complex, Complex, Complex, Complex]
@@ -100,11 +94,11 @@ export function mmul(a: CMat, b: CMat): CMat {
   ]
 }
 
-export function det(a: CMat): Complex {
+function det(a: CMat): Complex {
   return csub(cmul(a[0], a[3]), cmul(a[1], a[2]))
 }
 
-export function tr(a: CMat): Complex {
+function tr(a: CMat): Complex {
   return cadd(a[0], a[3])
 }
 
@@ -152,26 +146,27 @@ export function mpow(m: CMat, n: number): CMat {
   ]
 }
 
-export function mIsId(a: CMat, e = 0) {
-  return cIsOne(a[0], e) && cIsZero(a[1], e) && cIsZero(a[2], e) && cIsOne(a[3], e)
-}
-
 // Scales a nonsingular matrix to determinant 1.
 export function mnormalize(a: CMat): CMat {
   const s = csqrt(det(a))
   return [cdiv(a[0], s), cdiv(a[1], s), cdiv(a[2], s), cdiv(a[3], s)]
 }
 
-// Equality in PSL(2, ℂ), i.e. up to sign. a and b must have the same determinant.
-export function mEqualPSL(a: CMat, b: CMat, e = 0) {
-  let plus = true
-  let minus = true
-  for (let i = 0; i < 4; i++) {
-    const { re, im } = a[i]
-    plus &&= Math.abs(re - b[i].re) <= e && Math.abs(im - b[i].im) <= e
-    minus &&= Math.abs(re + b[i].re) <= e && Math.abs(im + b[i].im) <= e
-  }
-  return plus || minus
+export function mequal(a: CMat, b: CMat): boolean {
+  return a.every((z, i) => cequal(z, b[i]))
+}
+
+export function allEqual(a: CMat[], b: CMat[]): boolean {
+  return a.length === b.length && a.every((m, i) => mequal(m, b[i]))
+}
+
+// A matrix as 8 numbers, and back again, starting from the i-th.
+export function packMatrix(m: CMat): number[] {
+  return m.flatMap(z => [z.re, z.im])
+}
+
+export function unpackMatrix(data: ArrayLike<number>, i = 0): CMat {
+  return [0, 2, 4, 6].map(k => complex(data[i + k], data[i + k + 1])) as CMat
 }
 
 export function makedet1(m: CMat, i: number): Complex | undefined {
@@ -201,7 +196,7 @@ export function vrmul(a: Vec3, b: number): Vec3 {
   return vec3(a.x * b, a.y * b, a.z * b)
 }
 
-export function vnormsq(v: Vec3): number {
+function vnormsq(v: Vec3): number {
   return v.x * v.x + v.y * v.y + v.z * v.z
 }
 

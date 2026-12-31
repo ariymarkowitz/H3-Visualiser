@@ -198,10 +198,8 @@ fn loops(gens: &[M], base: &M, faces: &[Face]) -> (Vec<(Piece, usize)>, Point) {
                 // from the same point, though they could go opposite ways. If the group isn't quite discrete, or
                 // the domain is unfinished, going around an edge of it can bring one back slightly to the side,
                 // so ones that nearly fill the same space count as the same.
-                let near = |a: Point, b: Point, sign: f64| {
-                    plus(a, b, -sign).iter().map(|x| x * x).sum::<f64>().sqrt() < SAME * LOOP_RADIUS * copy.p[3]
-                };
-                if !copies.iter().any(|c| near(c.p, copy.p, 1.0) && (near(c.d, copy.d, 1.0) || near(c.d, copy.d, -1.0))) {
+                let near = |a: Point, b: Point| difference_sq(a, b).sqrt() < SAME * LOOP_RADIUS * copy.p[3];
+                if !copies.iter().any(|c| near(c.p, copy.p) && (near(c.d, copy.d) || near(c.d, times(copy.d, -1.0)))) {
                     copies.push(copy);
                 }
             }

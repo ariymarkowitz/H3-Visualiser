@@ -17,12 +17,6 @@ body {
   font: var(--font-size) sans-serif;
   margin: 0;
 }
-hr {
-  border: none;
-  width: 80%;
-  height: 1px;
-  background-color: var(--ui-border);
-}
 input[type='text'], select, button {
   font: inherit;
   background-color: inherit;

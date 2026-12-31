@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { makedet1, mIsSingular, type CMat, type Complex } from './lib/math/math'
+  import { allEqual, makedet1, mIsSingular, type CMat, type Complex } from './lib/math/math'
   import MatrixInput from './lib/ui/MatrixInput.svelte'
   import MenuButton from './lib/ui/MenuButton.svelte'
   import PlaneInput from './lib/ui/PlaneInput.svelte'
@@ -9,7 +9,7 @@
   import Renderer from './lib/Renderer.svelte'
   import type { DomainStyle, LimitSetColor, LimitSetVisibility, Status } from './lib/gpu/renderer'
   import { MAX_DEPTH, MIN_DEPTH, parseInitialState, serializeState } from './lib/urlState'
-  import { examples, matchesExample } from './lib/examples'
+  import { examples } from './lib/examples'
   import { shareView, type View } from './lib/debug'
   import { useHistory, type Control } from './lib/history.svelte'
   import { usePlot } from './lib/plot.svelte'
@@ -35,27 +35,17 @@
   let inside = $state(initial.inside)
   let status: Status | undefined = $state()
 
-  const guesses = {
-    finite: 'Looks geometrically finite',
-    singly: 'Looks geometrically infinite',
-    doubly: 'Looks geometrically infinite',
-    full: 'Looks geometrically infinite',
-    part: 'Looks geometrically infinite',
-    infinite: 'Looks geometrically infinite',
-    'one end': 'Looks geometrically infinite',
+  const [partial, whole] = ['looks like part of the sphere', 'looks like the whole sphere']
+  // What else to say about a group that looks like one of these.
+  const guessDetails: Record<NonNullable<Status['guess']>, [string, string][]> = {
+    finite: [],
+    singly: [['Degenerate ends', '1'], ['Limit set', partial]],
+    doubly: [['Degenerate ends', '2'], ['Limit set', whole]],
+    'one end': [['Degenerate ends', '1'], ['Limit set', whole]],
+    full: [['Limit set', whole]],
+    part: [['Limit set', partial]],
+    infinite: [],
   }
-  const guessedLimitSets = {
-    finite: undefined,
-    singly: 'looks like part of the sphere',
-    doubly: 'looks like the whole sphere',
-    full: 'looks like the whole sphere',
-    part: 'looks like part of the sphere',
-    infinite: undefined,
-    'one end': 'looks like the whole sphere',
-  }
-  // Those that can be counted.
-  const degenerateEnds: Partial<Record<keyof typeof guesses, string>> = { singly: '1', doubly: '2', 'one end': '1' }
-
   const proofs = {
     jorgensen: 'breaks Jørgensen’s inequality',
     rotation: 'has a rotation of infinite order',
@@ -66,31 +56,22 @@
   let showDetails = $state(false)
   let details: [string, string][] = $derived.by(() => {
     if (!status) return []
-    if (status.proof) {
-      return [['Reason', proofs[status.proof]]]
-    }
+    if (status.proof) return [['Reason', proofs[status.proof]]]
     if (status.discrete) {
       return [...status.type?.details ?? [], ['Dirichlet domain', status.faces > 0 ? `${status.faces} faces` : 'whole ball']]
     }
-    const limitSet = status.guess && guessedLimitSets[status.guess]
-    const ends = status.guess && degenerateEnds[status.guess]
     return [
-      ...ends ? [['Degenerate ends', ends] as [string, string]] : [],
-      ...limitSet ? [['Limit set', limitSet] as [string, string]] : [],
+      ...status.guess ? guessDetails[status.guess] : [],
       ['Dirichlet domain', status.outlined ? `unfinished at ${status.faces} faces` : 'none found'],
     ]
   })
 
   let isoFocus: { id: number; elt: number } | undefined = $state()
 
-  let focusedComplex = $derived.by(() => {
-    if (!isoFocus) return undefined
-    return matrices[isoFocus.id][isoFocus.elt]
-  })
+  let focusedComplex = $derived(isoFocus && matrices[isoFocus.id][isoFocus.elt])
 
   function setFocusedComplex(c: Complex) {
-    if (!isoFocus) return
-    matrices[isoFocus.id][isoFocus.elt] = c
+    if (isoFocus) matrices[isoFocus.id][isoFocus.elt] = c
   }
 
   let copiedUrlReference: string | undefined = $state()
@@ -136,6 +117,11 @@
     { action: 'simplify', name: 'Simplify generators', enabled: !!status && !status.proof && gens.length === 2 },
   ])
 
+  function stopFinding() {
+    actions.stop()
+    plot.cancel()
+  }
+
   function act(select: HTMLSelectElement) {
     const action = select.value as Action
     select.value = ''
@@ -146,9 +132,8 @@
   function undo() {
     animateIdx = undefined
     // If it is still finding a path, nothing has changed yet.
-    if (!finding) return history.undo()
-    actions.stop()
-    plot.cancel()
+    if (finding) stopFinding()
+    else history.undo()
   }
 
   function redo() {
@@ -189,13 +174,13 @@
     ]
   })
 
-  let exampleName = $derived(examples.find(ex => matchesExample(ex, matrices))?.name ?? '')
+  // The depth can be different.
+  let exampleName = $derived(examples.find(ex => allEqual(ex.matrices, matrices))?.name ?? '')
 
   function loadExample(name: string) {
     const ex = examples.find(ex => ex.name === name)
     if (!ex) return
-    actions.stop()
-    plot.cancel()
+    stopFinding()
     const before = $state.snapshot({ matrices, depth, showIso })
     history.change({ before, after: { matrices: structuredClone(ex.matrices), depth: ex.depth, showIso: [true, true] } })
   }
@@ -249,7 +234,7 @@
             Matrix entries too large to tell<br>
             if the group is discrete
           {:else if status.guess}
-            {guesses[status.guess]}
+            Looks geometrically {status.guess === 'finite' ? 'finite' : 'infinite'}
           {:else}
             Unknown (may not be discrete,<br>
             and the picture may be wrong)
@@ -283,19 +268,15 @@
     </div>
     {#each [0, 1] as i}
       <div class="sidebar-row">
-      <input type="checkbox" id="isometry{i+1}" name="isometry{i+1}" bind:checked={showIso[i]} />
-      <label for="isometry{i+1}">Isometry {i + 1}</label>
-      <MatrixInput
-        bind:value={matrices[i]}
-        selected={isoFocus?.id === i ? isoFocus.elt : undefined}
-        onfocus={elt => isoFocus = { id: i, elt }}
-        onkeydown={(elt, e) => {
-          if (e.key === 'd') {
-            matrixMakeDeterminantOne(i, elt)
-          }
-        }}
-      />
-    </div>
+        <input type="checkbox" id="isometry{i + 1}" name="isometry{i + 1}" bind:checked={showIso[i]} />
+        <label for="isometry{i + 1}">Isometry {i + 1}</label>
+        <MatrixInput
+          bind:value={matrices[i]}
+          selected={isoFocus?.id === i ? isoFocus.elt : undefined}
+          onfocus={elt => isoFocus = { id: i, elt }}
+          onkeydown={(elt, e) => { if (e.key === 'd') matrixMakeDeterminantOne(i, elt) }}
+        />
+      </div>
     {/each}
     <div class="sidebar-row">
       <div class="row-center">
@@ -395,7 +376,7 @@
     </div>
     <div class="sidebar-row">
       <a href="https://github.com/ariymarkowitz/H3-Visualiser" class="github" draggable=false target="_blank" rel="noopener noreferrer">
-        <img src="{getTheme().ui.githubImage}" alt="" width="16" height="16" draggable=false />
+        <img src={getTheme().ui.githubImage} alt="" width="16" height="16" draggable=false />
         View source on GitHub
       </a>
     </div>
@@ -579,10 +560,8 @@ main {
   }
 }
 
-.controls {
+dl {
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: var(--item-gap);
   margin: 0;
 
   dt {
@@ -591,6 +570,11 @@ main {
   dd {
     margin: 0;
   }
+}
+
+.controls {
+  grid-template-columns: auto 1fr;
+  gap: var(--item-gap);
 }
 
 .status {
@@ -605,6 +589,18 @@ main {
   /* Keeps it readable where it overlaps the picture. */
   background-color: color-mix(in srgb, var(--ui-background) 80%, transparent);
 
+  summary {
+    width: fit-content;
+    pointer-events: auto;
+    cursor: pointer;
+  }
+
+  dl {
+    grid-template-columns: auto auto;
+    justify-content: start;
+    gap: 0 10px;
+  }
+
   @media screen and (max-width: 600px) {
     font-size: 11px;
   }
@@ -616,28 +612,6 @@ main {
   display: grid;
   place-content: center;
   pointer-events: none;
-}
-
-.status summary {
-  width: fit-content;
-  pointer-events: auto;
-  cursor: pointer;
-}
-
-.status dl {
-  display: grid;
-  grid-template-columns: auto auto;
-  justify-content: start;
-  gap: 0 10px;
-  margin: 0;
-}
-
-.status dt {
-  opacity: 0.7;
-}
-
-.status dd {
-  margin: 0;
 }
 
 .github {

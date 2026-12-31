@@ -89,6 +89,11 @@ impl Face {
         }
     }
 
+    /// The normal of the paired face, which is where the outside of this one goes.
+    fn image(&self) -> Point {
+        times(apply(&self.pairing, self.normal), -1.0)
+    }
+
     /// The isometries themselves are red and blue, like their loops.
     pub fn color(&self) -> [f64; 3] {
         let hue = self.number as f64 * 0.61803398875;
@@ -100,12 +105,11 @@ impl Face {
 /// be `infinite`, for a group that looks geometrically infinite.
 pub fn faces(elements: &[(M, Word)], complete: bool, infinite: bool) -> Vec<Face> {
     let eps = if infinite { PAIR_EPS } else { ROUGH_PAIR_EPS };
-    let apart = |a: Point, b: Point| plus(a, b, -1.0).iter().map(|x| x * x).sum::<f64>();
     let mut faces: Vec<Face> = elements.iter().map(|(element, word)| Face::new(*element, word)).collect();
     if !complete {
         // Rounding error can give the same face twice.
         let normals: Vec<Point> = faces.iter().map(|f| f.normal).collect();
-        let near = |n: Point, m: Point| apart(n, m) < (eps * n[3]).powi(2) + eps * eps;
+        let near = |n: Point, m: Point| difference_sq(n, m) < (eps * n[3]).powi(2) + eps * eps;
         let mut i = 0..;
         faces.retain(|f| !normals[..i.next().unwrap()].iter().any(|&m| near(f.normal, m)));
     }
@@ -113,9 +117,8 @@ pub fn faces(elements: &[(M, Word)], complete: bool, infinite: bool) -> Vec<Face
     let paired: Vec<Option<usize>> = faces
         .iter()
         .map(|face| {
-            // The paired face is where the outside of this one goes.
-            let image = times(apply(&face.pairing, face.normal), -1.0);
-            let (off, j) = faces.iter().enumerate().map(|(j, f)| (apart(f.normal, image), j)).min_by(|a, b| a.0.total_cmp(&b.0))?;
+            let image = face.image();
+            let (off, j) = faces.iter().enumerate().map(|(j, f)| (difference_sq(f.normal, image), j)).min_by(|a, b| a.0.total_cmp(&b.0))?;
             (complete || off < eps * eps * dot(space(image), space(image))).then_some(j)
         })
         .collect();
@@ -232,7 +235,7 @@ pub fn lines(faces: &[Face]) -> Vec<Line> {
         let Some(rod) = meet(a, b, faces) else { return };
         // If more than two faces meet there, it is found more than once.
         let middle = on_hyperboloid(plus(rod.p, rod.d, (rod.low + rod.high) / 2.0));
-        let near = |m: &Point| plus(*m, middle, -1.0).iter().map(|x| x * x).sum::<f64>().sqrt() < 1e-3 * m[3];
+        let near = |m: &Point| difference_sq(*m, middle).sqrt() < 1e-3 * m[3];
         if axis || !middles.iter().any(near) {
             middles.push(middle);
             out.push(Line { rod, axis, faces: sides });
@@ -240,11 +243,11 @@ pub fn lines(faces: &[Face]) -> Vec<Line> {
     };
     for (i, face) in faces.iter().enumerate() {
         let turning = turns(&face.element);
-        let image = times(apply(&face.pairing, face.normal), -1.0);
+        let image = face.image();
         for (j, other) in faces.iter().enumerate().skip(i + 1) {
             // The faces on each side of an axis are paired.
-            let apart = plus(image, other.normal, -1.0).iter().map(|x| x * x).sum::<f64>().sqrt();
-            add(face.normal, other.normal, turning && apart < 1e-3, [i, j]);
+            let paired = difference_sq(image, other.normal).sqrt() < 1e-3;
+            add(face.normal, other.normal, turning && paired, [i, j]);
         }
         // A half turn swaps the sides of its axis within the face, so it moves the middle of the domain
         // straight across it.

@@ -1,6 +1,6 @@
 //! Checks on the app's example groups, whose limit sets are known.
 
-use h3_core::{actions::{run, Action}, discrete::{find_proof_in_words, product, Proof, LONG}, domain::*, drop::{land, Crossing}, guess::{degenerate_ends, has_degenerate_end, Guess}, hyperboloid::{lorentz, space, unit_vector}, inside::{nearest_arc, Inside}, math::*, tree::Tree, walk::{limits, Limits}};
+use h3_core::{actions::{run, Action}, discrete::{find_proof_in_words, product, Proof, LONG}, domain::*, drop::{land, Crossing}, guess::{degenerate_ends, has_degenerate_end, Guess}, hyperboloid::{lorentz, space}, inside::{nearest_arc, Inside}, math::*, tree::Tree, walk::{limits, Limits}};
 use std::{f64::consts::PI, time::Instant};
 
 fn m(e: [(f64, f64); 4]) -> M {
@@ -124,16 +124,6 @@ fn locate(d: &Domain, u: V3, eps: f32) -> (f64, Vec<usize>, f32) {
     (2.0 * (best as f64).sqrt(), picks, lambda)
 }
 
-/// Evenly spread points on the sphere.
-fn sphere(n: usize) -> impl Iterator<Item = V3> {
-    (0..n).map(move |i| {
-        let z = 1.0 - (2 * i + 1) as f64 / n as f64;
-        let a = i as f64 * 2.399963229728653;
-        let r = (1.0 - z * z).sqrt();
-        [r * a.cos(), r * a.sin(), z]
-    })
-}
-
 const PIXEL: f64 = 1.0 / 800.0;
 /// The shader's stopping point, as a fraction of a pixel.
 const EPS: f32 = 0.02 * PIXEL as f32;
@@ -255,7 +245,7 @@ fn grid_has_the_best_steps() {
         let d = Domain::build(&g);
         let mut tried = 0;
         let n = 100_000;
-        for v in sphere(n) {
+        for v in spiral(n) {
             // As the shader finds it.
             let a = v.map(f64::abs);
             let axis = if a[0] >= a[1] && a[0] >= a[2] { 0 } else if a[1] >= a[2] { 1 } else { 2 };
@@ -351,7 +341,7 @@ fn colors_of_long_words() {
         }
         let (mut unsure, mut checked, mut blank) = (0, 0, 0);
         let n = 5000;
-        for u in sphere(n) {
+        for u in spiral(n) {
             let picks = locate(&d, u, EPS).1;
             let (letters, sure) = first_letters(&d, &picks);
             unsure += !sure as usize;
@@ -493,7 +483,7 @@ fn distances_near_the_edge() {
         // depend on the points chosen: the derivative says so.
         let on_limit_set = |u: V3| locate(&d, u, 0.1 * PIXEL as f32).2 < 0.1 * PIXEL as f32;
         let mut ratios: Vec<f64> = vec![];
-        for u in sphere(1500) {
+        for u in spiral(1500) {
             let (got, _) = limit_distance(&d, u, EPS);
             if got < PIXEL {
                 continue;
@@ -697,7 +687,7 @@ fn crossing_the_edge() {
 /// The percentage of the sphere inside every face.
 fn left_over(d: &Domain) -> f64 {
     let inside = |u: &V3| d.steps[..d.face_count].iter().all(|f| f.row[0] as f64 + (0..3).map(|i| f.row[i + 1] as f64 * u[i]).sum::<f64>() >= 1.0);
-    sphere(10_000).filter(inside).count() as f64 / 100.0
+    spiral(10_000).filter(inside).count() as f64 / 100.0
 }
 
 /// Long generators lose precision when they cancel. That must never be taken for
@@ -999,7 +989,7 @@ fn geometrically_infinite() {
         assert!(!d.complete && d.proof.is_none() && !d.outline.is_empty());
         let mut planes: Vec<[u32; 4]> = d.outline.iter().map(|r| r.plane.map(f32::to_bits)).collect();
         planes.dedup();
-        let near = sphere(20_000).filter(|&u| limit_distance(&d, u, EPS).0 < PIXEL).count();
+        let near = spiral(20_000).filter(|&u| limit_distance(&d, u, EPS).0 < PIXEL).count();
         assert!(near as f64 > least * 20_000.0, "{name}");
         println!("{name}: {} faces outlined, {} used, {:?}, {:.1}% within a pixel", planes.len(), d.face_count, time, near as f64 / 200.0);
     }
@@ -1038,7 +1028,7 @@ fn fuchsian_distance_is_accurate() {
 fn whole_sphere_is_covered() {
     let d = Domain::build(&figure_eight());
     let (mut worst, mut most) = (0.0f64, 0);
-    for u in sphere(100_000) {
+    for u in spiral(100_000) {
         let (got, steps) = limit_distance(&d, u, EPS);
         worst = worst.max(got);
         most = most.max(steps);
@@ -1063,7 +1053,7 @@ fn gasket_and_schottky_match_orbit() {
             }
         }
         let mut ratios: Vec<f64> = vec![];
-        for u in sphere(3000) {
+        for u in spiral(3000) {
             let exact = cloud.iter().map(|&p| dot(sub(p, u), sub(p, u))).fold(9.0, f64::min).sqrt();
             let got = limit_distance(&d, u, EPS).0;
             if exact > 4.0 * PIXEL {
@@ -1179,7 +1169,7 @@ fn openings_are_finished() {
         }
         let orbit: Vec<(f64, V3)> = words.iter().map(|w| base.inv().mul(&w.0).mul(&base).orbit_point()).filter(|p| p.0 > 1.0 + 1e-6).collect();
         let (mut finished, mut unfinished) = (0, 0);
-        for u in sphere(20_000) {
+        for u in spiral(20_000) {
             let Some(state) = look(&d, u) else { continue };
             if state {
                 unfinished += 1;
@@ -1691,8 +1681,8 @@ fn sky_by_a_cusp() {
                 found[(side > 0.0) as usize].push(inside.sky[nearest_arc(&d.openings, v).unwrap()]);
             }
         };
-        sphere(20_000).into_iter().for_each(&mut check);
-        let everywhere: Vec<V3> = sphere(2000).into_iter().collect();
+        spiral(20_000).into_iter().for_each(&mut check);
+        let everywhere: Vec<V3> = spiral(2000).into_iter().collect();
         for o in d.openings.iter().filter(|o| o.arc[3] <= 1.0) {
             // Around both ends of each arc, closer and closer.
             let (n, a) = (space(o.plane.map(f64::from)), space(o.arc.map(f64::from)));

@@ -99,8 +99,7 @@ pub fn ruler(faces: &[Face]) -> Vec<f32> {
     // The furthest of these from a point, and the square of how far.
     let furthest = |seen: &[V3], from: V3| {
         seen.iter().fold((from, 0.0), |best, &p| {
-            let d = sub(p, from);
-            let square = dot(d, d);
+            let square = distance_sq(p, from);
             if square > best.1 { (p, square) } else { best }
         })
     };

@@ -1,11 +1,11 @@
 import type { DomainStyle, LimitSetColor, LimitSetVisibility } from './gpu/renderer'
-import { mId, type CMat } from './math/math'
+import { mId, packMatrix, unpackMatrix, type CMat } from './math/math'
 
 const KEYS = [{ m: 'a', show: 'showa' }, { m: 'b', show: 'showb' }] as const
 
 export const MIN_DEPTH = 1
 export const MAX_DEPTH = 20
-export const DEFAULT_DEPTH = 10
+const DEFAULT_DEPTH = 10
 
 const COLORS: LimitSetColor[] = ['generator', 'plain']
 const VISIBILITIES: LimitSetVisibility[] = ['partial', 'full', 'none']
@@ -32,7 +32,7 @@ function parseNumbers(raw: string | null, count: number): number[] | undefined {
 
 function parseMatrixParam(raw: string | null): CMat | undefined {
   const list = parseNumbers(raw, 8)
-  return list && Array.from({ length: 4 }, (_, i) => ({ re: list[2 * i], im: list[2 * i + 1] })) as CMat
+  return list && unpackMatrix(list)
 }
 
 // The first is the default.
@@ -72,7 +72,7 @@ export function serializeState(state: UrlState): string {
   const params = new URLSearchParams()
   params.append('d', state.depth.toString())
   for (let i = 0; i < 2; i++) {
-    params.append(KEYS[i].m, state.matrices[i].flatMap(z => [z.re, z.im]).join(' '))
+    params.append(KEYS[i].m, packMatrix(state.matrices[i]).join(' '))
     params.append(KEYS[i].show, state.showIso[i] ? '1' : '0')
   }
   if (state.inside) {

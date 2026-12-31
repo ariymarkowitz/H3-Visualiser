@@ -108,7 +108,7 @@ A browser with WebGPU is needed.
 | Rust, in `wasm/src/` | |
 | --- | --- |
 | `lib.rs` | What is exported. `src/lib/core/` is the other side of it |
-| `math.rs`, `hyperboloid.rs` | Complex 2x2 matrices, and points and planes of H3 |
+| `math.rs`, `hyperboloid.rs` | Complex 2x2 matrices, vectors, and points and planes of H3 |
 | `word.rs` | Freely reduced words |
 | `tree.rs` | The Cayley graph |
 | `domain.rs` | Dirichlet domains, and what the limit set shader needs from them |
@@ -122,8 +122,9 @@ A browser with WebGPU is needed.
 | TypeScript and Svelte, in `src/lib/` | |
 | --- | --- |
 | `core/` | The web worker that runs the Rust code, and the types of its requests and results |
-| `gpu/renderer.ts` | The outside view, with `tree.wgsl`, `cull.wgsl`, `cover.wgsl`, `sphere.wgsl`, `limit.wgsl`, `density.wgsl` and `domain.wgsl` |
+| `gpu/renderer.ts` | The outside view, with `tree.wgsl`, `cull.wgsl`, `cover.wgsl`, `sphere.wgsl`, `limit.wgsl`, `density.wgsl` and `domain.wgsl`. `common.wgsl` is added to the start of each of them |
 | `gpu/inside.ts`, `gpu/signs.ts` | The inside view, with `inside.wgsl` |
+| `gpu/faces.ts` | The faces of the domain, and the symbols on them |
 | `gpu/camera.ts`, `gpu/handles.ts` | Turning the ball, and dragging the tree |
 | `actions.svelte.ts`, `plot.svelte.ts`, `history.svelte.ts` | Actions, the plot, and undo and redo |
 | `urlState.ts`, `examples.ts` | The settings in the URL, and the examples |
