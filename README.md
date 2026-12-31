@@ -54,7 +54,7 @@ You can undo a change to the matrices or an action (see below). For actions that
 
 ### Examples
 
-A list of example groups. I will add information here one day if I can be bothered.
+A list of example groups. I might give more detail at some point.
 
 ### Info panel
 
