@@ -105,7 +105,7 @@ struct NodeVarying {
   @location(4) @interpolate(flat) color: vec3f,
 }
 
-// A vertex, as the shape with this corner of a square with sides from -1 to 1.
+// A corner of a vertex, which has radius 1 around (0, 0).
 fn nodeCorner(vertex: u32, corner: vec2f) -> NodeVarying {
   let p = toBall(moved(vertices[vertex].xyz));
   let toEye = normalize(frame.eye - p);
@@ -118,18 +118,16 @@ fn nodeCorner(vertex: u32, corner: vec2f) -> NodeVarying {
   return NodeVarying(frame.viewProj * vec4f(q, 1.0), corner, x, y, p, color);
 }
 
-// Small ones are octagons. With no soft edges, the GPU can skip those behind something else.
-@vertex
-fn smallNodeVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> NodeVarying {
-  // One strip, going from side to side.
-  let turn = f32(select((vi + 1u) / 2u, 8u - vi / 2u, (vi & 1u) == 0u) % 8u);
-  let angle = 3.14159265 * (turn + 0.5) / 4.0;
-  return nodeCorner(visible[ii], vec2f(cos(angle), sin(angle)));
-}
+// They are polygons, with enough sides to look round. With no soft edges, the GPU can skip those behind
+// something else.
+override CORNERS: u32 = 8;
 
 @vertex
 fn nodeVertex(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> NodeVarying {
-  return nodeCorner(visible[arrayLength(&visible) - 1u - ii], vec2f(f32(vi & 1u), f32(vi >> 1u)) * 2.0 - 1.0);
+  // One strip, going from side to side.
+  let turn = f32(select((vi + 1u) / 2u, CORNERS - vi / 2u, (vi & 1u) == 0u) % CORNERS);
+  let angle = 2.0 * 3.14159265 * (turn + 0.5) / f32(CORNERS);
+  return nodeCorner(visible[ii], vec2f(cos(angle), sin(angle)));
 }
 
 fn nodeColor(in: NodeVarying) -> vec3f {
@@ -142,14 +140,8 @@ fn nodeColor(in: NodeVarying) -> vec3f {
 }
 
 @fragment
-fn smallNodeFragment(in: NodeVarying) -> @location(0) vec4f {
-  return vec4f(nodeColor(in), 1.0);
-}
-
-@fragment
 fn nodeFragment(in: NodeVarying) -> @location(0) vec4f {
-  let r = length(in.across);
-  return vec4f(nodeColor(in), clamp((1.0 - r) / fwidth(r) + 0.5, 0.0, 1.0));
+  return vec4f(nodeColor(in), 1.0);
 }
 
 struct AxisVarying {

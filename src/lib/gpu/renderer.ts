@@ -75,8 +75,8 @@ const LIMIT_FORMAT = 'rgba8unorm'
 // Pieces along each edge at each level of detail, and around it. The last ones are for thick
 // edges. See cull.wgsl.
 const LEVELS = [[1, 1], [2, 1], [3, 1], [5, 1], [9, 1], [24, 1], [1, 3], [2, 3], [4, 3], [10, 3], [3, 6], [8, 6], [24, 6], [24, 12]]
-// Corners of small and large vertices.
-const NODE_CORNERS = [8, 4]
+// Corners of each vertex. With this many, one is within half a pixel of round until it is 200 pixels wide.
+const NODE_CORNERS = 32
 // Pixels along each side of the tiles in cover.wgsl.
 const TILES = [8, 32, 128]
 const MIN_EDGE_SIZE = 0.005
@@ -190,7 +190,7 @@ export class Renderer {
   #coverLayouts: { find: GPUBindGroupLayout; use: GPUBindGroupLayout }
   #coverPipelines: GPUComputePipeline[]
   #edgePipelines: GPURenderPipeline[]
-  #nodePipelines: GPURenderPipeline[]
+  #nodePipeline: GPURenderPipeline
   #axisPipeline: GPURenderPipeline
   #limitPipelines: Record<Source, GPURenderPipeline>
   #storePipeline: GPURenderPipeline
@@ -315,7 +315,7 @@ export class Renderer {
     this.#densityUniform = uniform(DENSITY_FLOATS)
     this.#lookUniforms = { back: uniform(4), front: uniform(4) }
     this.#draws = device.createBuffer({
-      size: 4 * 4 * (LEVELS.length + NODE_CORNERS.length),
+      size: 4 * 4 * (LEVELS.length + 1),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
     })
     this.#sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear' })
@@ -369,22 +369,19 @@ export class Renderer {
 
     // Draws part of the picture. What is see-through is blended with what is behind it.
     const over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
-    type Options = { constants?: Record<string, number>; seeThrough?: boolean; soft?: boolean; depthCompare?: GPUCompareFunction } & Partial<GPURenderPipelineDescriptor>
-    const pipeline = (module: GPUShaderModule, vertex: string, fragment: string, { constants, seeThrough = false, soft = false, depthCompare = 'less', ...rest }: Options) =>
+    type Options = { constants?: Record<string, number>; seeThrough?: boolean; depthCompare?: GPUCompareFunction } & Partial<GPURenderPipelineDescriptor>
+    const pipeline = (module: GPUShaderModule, vertex: string, fragment: string, { constants, seeThrough = false, depthCompare = 'less', ...rest }: Options) =>
       device.createRenderPipeline({
         layout: 'auto',
         vertex: { module, entryPoint: vertex, constants },
         fragment: { module, entryPoint: fragment, constants, targets: [{ format, blend: seeThrough ? { color: over, alpha: over } : undefined }] },
         depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: !seeThrough, depthCompare },
-        multisample: { count: SAMPLES, alphaToCoverageEnabled: soft },
+        multisample: { count: SAMPLES },
         ...rest,
       })
     const strip = { topology: 'triangle-strip' as const }
     this.#edgePipelines = LEVELS.map(([SEGMENTS, PIECES]) => pipeline(tree, 'edgeVertex', 'edgeFragment', { primitive: strip, constants: { SEGMENTS, PIECES } }))
-    this.#nodePipelines = [
-      pipeline(tree, 'smallNodeVertex', 'smallNodeFragment', { primitive: strip }),
-      pipeline(tree, 'nodeVertex', 'nodeFragment', { primitive: strip, soft: true }),
-    ]
+    this.#nodePipeline = pipeline(tree, 'nodeVertex', 'nodeFragment', { primitive: strip, constants: { CORNERS: NODE_CORNERS } })
     this.#axisPipeline = pipeline(tree, 'axisVertex', 'axisFragment', { primitive: strip })
     this.#spherePipeline = pipeline(sphere, 'screenVertex', 'fragment', { seeThrough: true, depthCompare: 'always' })
     const domainLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#domainLayout] })
@@ -730,7 +727,7 @@ export class Renderer {
       cull: this.#bind(this.#cullLayout, [frame, usedVertices, usedEdges, this.#draws, visible, nodes]),
       draw: [
         ...this.#edgePipelines.map((p, i) => this.#bind(p, [frame, usedVertices, usedEdges, { buffer: visible, offset: i * room, size: room }])),
-        ...this.#nodePipelines.map(p => this.#bind(p, { 0: frame, 1: usedVertices, 3: nodes })),
+        this.#bind(this.#nodePipeline, { 0: frame, 1: usedVertices, 3: nodes }),
       ],
     }
   }
@@ -1193,7 +1190,7 @@ export class Renderer {
     pass.setBindGroup(1, this.#axisBindings.axes)
     pass.draw(4, 3)
     if (this.#treeBindings) {
-      for (const [i, pipeline] of [...this.#edgePipelines, ...this.#nodePipelines].entries()) {
+      for (const [i, pipeline] of [...this.#edgePipelines, this.#nodePipeline].entries()) {
         pass.setPipeline(pipeline)
         pass.setBindGroup(0, this.#treeBindings.draw[i])
         pass.drawIndirect(this.#draws, 16 * i)
@@ -1216,7 +1213,7 @@ export class Renderer {
   #cull(encoder: GPUCommandEncoder, edges: number) {
     if (!this.#tree || !this.#treeBindings) return
     const { cover } = this.#getTargets()
-    const draws = [...LEVELS.map(([segments, pieces]) => pieces * (2 * segments + (pieces === 1 ? 2 : 4))), ...NODE_CORNERS].flatMap(count => [count, 0, 0, 0])
+    const draws = [...LEVELS.map(([segments, pieces]) => pieces * (2 * segments + (pieces === 1 ? 2 : 4))), NODE_CORNERS].flatMap(count => [count, 0, 0, 0])
     this.#device.queue.writeBuffer(this.#draws, 0, new Uint32Array(draws))
     const pass = encoder.beginComputePass()
     pass.setBindGroup(0, cover.find)

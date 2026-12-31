@@ -14,7 +14,7 @@ struct Draw {
 @group(0) @binding(3) var<storage, read_write> draws: array<Draw>;
 // The edges at each level in turn. There is room for all of them at every level.
 @group(0) @binding(4) var<storage, read_write> visible: array<u32>;
-// The small vertices from the start, and the large ones from the end.
+// The vertices to draw, all in one list. With a second one for large vertices, Adreno 6xx GPUs lost them.
 @group(0) @binding(5) var<storage, read_write> nodes: array<u32>;
 // How opaque the limit set is in front of each part of the canvas. See cover.wgsl.
 @group(1) @binding(0) var<storage, read> cover: array<f32>;
@@ -140,11 +140,5 @@ fn cullNodes(@builtin(global_invocation_id) id: vec3u) {
   let radius = NODE * drawnRadius(p);
   let seen = 1.0 - covered(onScreen(clip) - radius - 1.0, onScreen(clip) + radius + 1.0);
   if (seen < BARELY_SEEN && !held) { return; }
-  let last = arrayLength(&draws) - 1u;
-  // How far the sides of an octagon are from the circle around it.
-  if (!held && 0.076 * radius < min(frame.off / seen, max(frame.off, MOST_OFF))) {
-    nodes[atomicAdd(&draws[last - 1u].instanceCount, 1u)] = i;
-  } else {
-    nodes[arrayLength(&nodes) - 1u - atomicAdd(&draws[last].instanceCount, 1u)] = i;
-  }
+  nodes[atomicAdd(&draws[arrayLength(&draws) - 1u].instanceCount, 1u)] = i;
 }
