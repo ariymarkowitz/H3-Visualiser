@@ -7,6 +7,7 @@
   import { getTheme, setThemeByName, themes } from './style/themes/themes.svelte'
   import Renderer from './lib/Renderer.svelte'
   import type { DomainStyle, LimitSetColor, LimitSetVisibility, Status } from './lib/gpu/renderer'
+  import { isPhone, type QualityName } from './lib/gpu/quality'
   import { parseInitialState, serializeState } from './lib/urlState'
   import { examples } from './lib/examples'
   import { shareView, type View } from './lib/debug'
@@ -18,7 +19,10 @@
   let themeInput: string = $state(themes[0].name)
   $effect(() => setThemeByName(themeInput))
 
-  const initial = parseInitialState()
+  const startLow = isPhone()
+  let quality: QualityName = $state(startLow ? 'low' : 'high')
+
+  const initial = parseInitialState(startLow ? 'none' : 'partial')
   let matrices: [CMat, CMat] = $state(initial.matrices)
   let showIso = $state(initial.showIso)
 
@@ -210,7 +214,7 @@
   <div class="render-container">
     <Renderer
       bind:this={picture}
-      {gens} {rawColors} {letterColors} {shown} {limitSetColor} {limitSetVisibility} {domainStyle} {animateIso} {inside}
+      {gens} {rawColors} {letterColors} {shown} {limitSetColor} {limitSetVisibility} {domainStyle} {animateIso} {quality} {inside}
       insideView={initial.insideView}
       onmoved={() => copiedUrlReference = undefined}
       onstatus={s => status = s}
@@ -364,6 +368,11 @@
         {#each themes as theme}
           <option>{theme.name}</option>
         {/each}
+      </select>
+      <label for="quality">Quality</label>
+      <select id="quality" bind:value={quality}>
+        <option value="high">High</option>
+        <option value="low">Low</option>
       </select>
     </div>
     <div class="sidebar-row">

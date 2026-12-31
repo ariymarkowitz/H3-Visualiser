@@ -168,20 +168,28 @@ export function unpackMatrices(data: Float64Array): CMat[] {
 
 // Runs requests in a worker, one at a time. A request made while another is
 // running replaces any that is still waiting, so during fast changes the results
-// keep coming and the last one is always for the latest request.
+// keep coming and the last one is always for the latest request. The worker is started for the
+// first request.
 export class CoreWorker<Q extends Request, R extends Result> {
-  #worker = new Worker(new URL('./core.worker.ts', import.meta.url), { type: 'module' })
+  #worker: Worker | undefined
+  #onresult: (result: R) => void
   #busy = false
   #waiting: Q | undefined
 
   constructor(onresult: (result: R) => void) {
-    this.#worker.onmessage = ({ data }: MessageEvent<R>) => {
+    this.#onresult = onresult
+  }
+
+  #start(): Worker {
+    const worker = new Worker(new URL('./core.worker.ts', import.meta.url), { type: 'module' })
+    worker.onmessage = ({ data }: MessageEvent<R>) => {
       this.#busy = false
       const next = this.#waiting
       this.#waiting = undefined
       if (next) this.request(next)
-      onresult(data)
+      this.#onresult(data)
     }
+    return worker
   }
 
   request(request: Q) {
@@ -190,10 +198,11 @@ export class CoreWorker<Q extends Request, R extends Result> {
       return
     }
     this.#busy = true
+    this.#worker ??= this.#start()
     this.#worker.postMessage(request)
   }
 
   dispose() {
-    this.#worker.terminate()
+    this.#worker?.terminate()
   }
 }

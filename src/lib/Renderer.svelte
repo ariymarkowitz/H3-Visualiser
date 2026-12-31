@@ -2,6 +2,8 @@
   import type { Snippet } from 'svelte'
   import type { DomainStyle, LimitSetColor, LimitSetVisibility, RGB, Status } from './gpu/renderer'
 
+  import type { QualityName } from './gpu/quality'
+
   type RendererProps = {
     gens: CMat[]
     // For each isometry in gens, the colors of it and its inverse.
@@ -14,6 +16,7 @@
     // Shown only if one is found.
     domainStyle: DomainStyle
     animateIso?: CMat
+    quality: QualityName
     // Whether to show the quotient from inside, instead of the ball.
     inside?: boolean
     // Where to start inside the quotient, as given by getInsideView.
@@ -45,7 +48,7 @@
   import { type CMat } from './math/math'
   import { getTheme } from '../style/themes/themes.svelte'
 
-  let { gens, rawColors, letterColors, shown, limitSetColor, limitSetVisibility, domainStyle, animateIso, inside = false, insideView, onmoved, onstatus, ongens, ondragged, children }: RendererProps = $props()
+  let { gens, rawColors, letterColors, shown, limitSetColor, limitSetVisibility, domainStyle, animateIso, quality, inside = false, insideView, onmoved, onstatus, ongens, ondragged, children }: RendererProps = $props()
 
   let canvas: HTMLCanvasElement
   let renderer: Renderer | undefined = $state.raw()
@@ -57,6 +60,7 @@
     if (renderer) renderer.place = place
   }
 
+  $effect(() => renderer?.setQuality(quality))
   $effect(() => renderer?.setGroup(gens))
   $effect(() => renderer?.setInside(inside))
 
@@ -109,7 +113,7 @@
     })
 
     let unmounted = false
-    Renderer.create(canvas).then(r => {
+    Renderer.create(canvas, quality).then(r => {
       if (unmounted) return r.dispose()
       r.onstatus = status => onstatus?.(status)
       r.handles.onchange = gens => ongens?.(gens)

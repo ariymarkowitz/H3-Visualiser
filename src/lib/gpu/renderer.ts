@@ -6,6 +6,7 @@ import { gluingSymbols, readFaces, symbolShapes, times, UNFINISHED_COLOR, type F
 import { loadCore, type Core } from '../core/wasm'
 import { Handles } from './handles'
 import { InsideView } from './inside'
+import { QUALITIES, type Quality, type QualityName } from './quality'
 import commonCode from './common.wgsl?raw'
 import domainCode from './domain.wgsl?raw'
 import coverCode from './cover.wgsl?raw'
@@ -79,10 +80,6 @@ const LEVELS = [[1, 1], [2, 1], [3, 1], [5, 1], [9, 1], [24, 1], [1, 3], [2, 3],
 const NODE_CORNERS = 32
 // Pixels along each side of the tiles in cover.wgsl.
 const TILES = [8, 32, 128]
-const MIN_EDGE_SIZE = 0.005
-const MAX_VERTICES = 600_000
-// The most to look for at first, while the rest are found in the background.
-const FIRST_VERTICES = 100_000
 // The most that the matrices change by in one step of a drag. The tree isn't moved to fit if they
 // change by more, as it would look too different.
 const MAX_STEP = 0.5
@@ -94,17 +91,14 @@ const STEP_MS = 60
 const SLOW_FRAME = 15
 const FAST_FRAME = 10
 const TARGET_FRAME = 12.5
-const MIN_SCALE = 0.35
-// How far from its place an edge can be drawn, in pixels. This grows while something is moving,
-// if needed, as fewer pieces are quicker to draw. The most is for a canvas this many pixels high,
-// and more for a larger one.
-const MIN_OFF = 0.3
+// The furthest from its place that an edge can be drawn, in pixels. It gets to this while something is
+// moving, if needed, as fewer pieces are quicker to draw. This is for a canvas this many pixels high,
+// and it is more for a larger one.
 const MAX_OFF = 1.5
 const MAX_OFF_HEIGHT = 1500
 // If a frame would still take much too long (ms), only the first edges are drawn, which are
-// about the closest to the middle, but at least this many. It is easy to notice, so it is better to be a bit slow.
+// about the closest to the middle, but at least the quality's minEdges. It is easy to notice, so it is better to be a bit slow.
 const CUT_FRAME = 70
-const MIN_EDGES = 60_000
 // How long to wait after the last movement before drawing at full resolution. That
 // can take several frames' worth of time, so it is done in strips, one per frame,
 // and dropped if anything moves.
@@ -117,7 +111,6 @@ const STRIPS = 12
 // cube map, to draw from while the view turns. Its faces are filled in strips. The number
 // per frame depends on how long they take, unless the limit set is being worked out for the
 // frame as well.
-const MAX_STORE_SIZE = 1536
 const FACE_STRIPS = 24
 const STORE_STRIPS = 6 * FACE_STRIPS
 const MAX_STORE_RATE = 12
@@ -128,16 +121,10 @@ const ANIMATED_STORE_RATE = 2
 const MAX_STRETCH = 1.7
 
 // If the group isn't discrete, its limit set is drawn from a cube map of where random words
-// lead. This many texels along each side of a face, and this many batches of walks, one per
-// frame. See density.wgsl.
-const DENSITY_SIZE = 512
+// lead. This many batches of walks are followed, one per frame. See density.wgsl.
 const DENSITY_BATCHES = 64
-const DENSITY_GROUPS = 512
-// The fewest in a batch while something is moving, if there isn't time for all of them.
-const MIN_DENSITY_GROUPS = 256
-// The points counted for each group of walks, and in the end.
+// The points counted for each group of walks.
 const GROUP_POINTS = 64 * 128
-const DENSITY_POINTS = DENSITY_BATCHES * DENSITY_GROUPS * GROUP_POINTS
 
 const FRAME_FLOATS = 80
 const LIMIT_FLOATS = 32
@@ -173,6 +160,9 @@ export class Renderer {
   #canvas: HTMLCanvasElement
   #context: GPUCanvasContext
   #density = 1
+  #quality: Quality
+  // The size of the canvas in device pixels, before the quality is taken into account.
+  #size = { width: 0, height: 0, density: 1 }
 
   #frameUniform: GPUBuffer
   #limitUniform: GPUBuffer
@@ -219,9 +209,10 @@ export class Renderer {
 
   // Finds the first part of each tree.
   #treeWorker = new CoreWorker<TreeRequest, TreeResult>(r => {
+    const more = r.truncated && this.#searches
     // There may be a whole one by now.
-    if (this.#mover === undefined) this.#setTree(r, r.truncated)
-    if (r.truncated) this.#search()
+    if (this.#mover === undefined) this.#setTree(r, more)
+    if (more) this.#search()
   })
   // The whole of a large tree takes a while to find. So as the group changes, one of these moves
   // the last one found to fit, while the other finds the next. Then they swap.
@@ -260,7 +251,7 @@ export class Renderer {
   #batches = 0
   #points = 0
   // How many groups of walks there are in a batch while something is moving.
-  #walkGroups = DENSITY_GROUPS
+  #walkGroups: number
 
   #animated: CMat | undefined
   // How far through the animation it is, from 0 to 1.
@@ -269,7 +260,7 @@ export class Renderer {
   #dirty = true
   #scale = 1
   // How far off edges can be, and how many to draw at most, while something is moving.
-  #off = MIN_OFF
+  #off: number
   #edgeLimit = Infinity
   // Whether the edges shown aren't all there, or not as good as they could be.
   #edgesRough = false
@@ -288,22 +279,25 @@ export class Renderer {
   #prompting = false
   #disposed = false
 
-  static async create(canvas: HTMLCanvasElement): Promise<Renderer> {
+  static async create(canvas: HTMLCanvasElement, quality: QualityName): Promise<Renderer> {
     const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })
     if (!adapter) throw new Error('This browser or device does not support WebGPU.')
     const [device, core] = await Promise.all([adapter.requestDevice(), loadCore()])
-    return new Renderer(device, canvas, core)
+    return new Renderer(device, canvas, core, QUALITIES[quality])
   }
 
-  constructor(device: GPUDevice, canvas: HTMLCanvasElement, core: Core) {
+  constructor(device: GPUDevice, canvas: HTMLCanvasElement, core: Core, quality: Quality) {
     this.#device = device
+    this.#quality = quality
+    this.#walkGroups = quality.walkGroups
+    this.#off = quality.off
     this.#canvas = canvas
     this.#context = canvas.getContext('webgpu')!
     const format = navigator.gpu.getPreferredCanvasFormat()
     this.#context.configure({ device, format, alphaMode: 'opaque' })
     this.camera = new OrbitCamera(canvas, () => this.invalidate())
     this.handles = new Handles(canvas, this.camera, () => this.#treeShown, () => this.invalidate())
-    this.#inside = new InsideView(device, canvas, this.#context, format, core)
+    this.#inside = new InsideView(device, canvas, this.#context, format, core, quality)
 
     const uniform = (floats: number) =>
       device.createBuffer({ size: 4 * floats, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -437,6 +431,35 @@ export class Renderer {
     this.invalidate()
   }
 
+  setQuality(name: QualityName) {
+    const quality = QUALITIES[name]
+    if (quality === this.#quality) return
+    this.#quality = quality
+    this.#inside.setQuality(quality)
+    this.#insideStale = true
+    for (const store of this.#stores.splice(0)) store?.texture.destroy()
+    this.#densityMap?.counts.destroy()
+    this.#densityMap?.texture.destroy()
+    this.#densityMap = undefined
+    this.#walkBindings = undefined
+    if (this.#dense) this.#setLetters({ buffer: this.#domainBuffers!.letters, size: this.#domain!.letters.byteLength })
+    this.#clearStored()
+    // Start again at finding out what there is time for.
+    this.#scale = 1
+    this.#off = quality.off
+    this.#edgeLimit = Infinity
+    this.#walkGroups = quality.walkGroups
+    this.#frameTime = TARGET_FRAME
+    const { width, height, density } = this.#size
+    this.resize(width, height, density)
+    if (!this.#group) return
+    // With a new object, any tree that is still being found is dropped.
+    this.#group = { ...this.#group, drag: {} }
+    this.#mover = undefined
+    this.#newer = this.#again = false
+    this.#findFirst()
+  }
+
   #findDomain() {
     this.#domainWorker.request({ kind: 'domain', matrices: this.#group!.matrices, inside: this.#inside.enabled })
   }
@@ -468,6 +491,11 @@ export class Renderer {
     }
   }
 
+  // Whether to look for a larger tree in the background.
+  get #searches(): boolean {
+    return this.#quality.maxVertices > this.#quality.firstVertices
+  }
+
   get #searcher(): number {
     return this.#mover === 0 ? 1 : 0
   }
@@ -479,15 +507,15 @@ export class Renderer {
 
   #findFirst() {
     const { matrices } = this.#group!
-    this.#treeWorker.request({ kind: 'tree', matrices, ...this.#known, minSize: MIN_EDGE_SIZE, maxVertices: FIRST_VERTICES })
+    this.#treeWorker.request({ kind: 'tree', matrices, ...this.#known, minSize: this.#quality.minEdgeSize, maxVertices: this.#quality.firstVertices })
   }
 
   // Finds the whole tree, unless it is still finding another. Then this is called again after.
   #search() {
-    if (this.#searching) return
+    if (this.#searching || !this.#searches) return
     const { matrices } = this.#searching = this.#group!
     this.#searchedWith = this.#known
-    this.#wholeTreeWorkers[this.#searcher].request({ kind: 'tree', matrices, ...this.#known, minSize: MIN_EDGE_SIZE, maxVertices: MAX_VERTICES })
+    this.#wholeTreeWorkers[this.#searcher].request({ kind: 'tree', matrices, ...this.#known, minSize: this.#quality.minEdgeSize, maxVertices: this.#quality.maxVertices })
   }
 
   // Keeps what a domain says about where the tree is, and looks again if that is new.
@@ -512,7 +540,7 @@ export class Renderer {
       if (this.#tree?.partial) this.#search()
       return
     }
-    const large = result.vertices.byteLength / 16 > FIRST_VERTICES
+    const large = result.vertices.byteLength / 16 > this.#quality.firstVertices
     if (found === group) {
       // A small one is as quick to find again.
       this.#mover = large ? worker : undefined
@@ -573,9 +601,11 @@ export class Renderer {
   // Sets the canvas size in device pixels.
   resize(width: number, height: number, density: number) {
     if (width === 0 || height === 0) return
-    this.#canvas.width = width
-    this.#canvas.height = height
-    this.#density = density
+    this.#size = { width, height, density }
+    const part = Math.min(1, this.#quality.density / density)
+    this.#canvas.width = Math.round(width * part)
+    this.#canvas.height = Math.round(height * part)
+    this.#density = density * part
     this.#destroyTargets()
     this.#inside.invalidate()
     this.invalidate()
@@ -613,14 +643,14 @@ export class Renderer {
       if (this.#dense) this.#draw(1, 'density')
       else if (this.#bestStore() !== undefined) this.#draw(1, 'stored')
       else this.#draw(this.#scale)
-    } else if (this.#dense && this.#points < DENSITY_POINTS && this.#look.limitSetVisibility !== 'none') {
+    } else if (this.#dense && this.#points < this.#allPoints && this.#look.limitSetVisibility !== 'none') {
       // It changes less and less, so once nothing is moving it isn't shown every time.
-      const last = this.#points + DENSITY_GROUPS * GROUP_POINTS >= DENSITY_POINTS
+      const last = this.#points + this.#quality.walkGroups * GROUP_POINTS >= this.#allPoints
       if (time - this.#lastMotion <= SETTLE_MS || last || this.#batches % 4 === 0) {
         this.#draw(1, 'density')
       } else {
         const encoder = this.#device.createCommandEncoder()
-        this.#fillDensity(encoder, DENSITY_GROUPS)
+        this.#fillDensity(encoder, this.#quality.walkGroups)
         this.#submit(encoder)
       }
     } else if ((this.#drawnScale < 1 || (this.#edgesRough && !this.#settling)) && time - this.#lastMotion > SETTLE_MS) {
@@ -741,7 +771,7 @@ export class Renderer {
     // It was only for the view from inside.
     if (same) return
     // If it is too far wrong to guess the kind of group, it can be very slow to draw with.
-    if (!result.complete && !result.proof && !result.guess) this.#scale = MIN_SCALE
+    if (!result.complete && !result.proof && !result.guess) this.#scale = this.#quality.minScale
     for (const b of Object.values(this.#domainBuffers ?? {})) b.destroy()
     const buffers = this.#domainBuffers = Object.fromEntries(DOMAIN_PARTS.map(name => [name, this.#stored(result[name])])) as DomainBuffers
     const { steps, points, words, cancellations, grid, letters } = buffers
@@ -807,6 +837,11 @@ export class Renderer {
     return this.#paint
   }
 
+  // How many points the density map has in the end.
+  get #allPoints(): number {
+    return DENSITY_BATCHES * this.#quality.walkGroups * GROUP_POINTS
+  }
+
   // Whether the limit set is drawn as a density map.
   get #dense(): boolean {
     return !!this.#domain && this.#domain.letters.byteLength > 0
@@ -815,8 +850,8 @@ export class Renderer {
   #setLetters(letters: GPUBufferBinding) {
     const { walk, faces } = this.#densityPipelines
     if (!this.#densityMap) {
-      const counts = this.#storage(16 * 6 * DENSITY_SIZE ** 2)
-      const texture = this.#cubeMap(DENSITY_SIZE)
+      const counts = this.#storage(16 * 6 * this.#quality.densitySize ** 2)
+      const texture = this.#cubeMap(this.#quality.densitySize)
       this.#densityMap = {
         counts,
         texture,
@@ -834,7 +869,7 @@ export class Renderer {
     const d = new Float32Array(DENSITY_FLOATS)
     const u = new Uint32Array(d.buffer)
     for (let i = 0; i < 4; i++) d.set(logLight(look.letters[i] ?? look.foreground), 4 * i)
-    u[16] = DENSITY_SIZE
+    u[16] = this.#quality.densitySize
     u[17] = this.#batches
     this.#points += groups * GROUP_POINTS
     d[18] = this.#points
@@ -924,7 +959,7 @@ export class Renderer {
   }
 
   // If given a store, the limit set is drawn from there.
-  #writeUniforms(look: Look, scale: number, off = MIN_OFF, stored?: number) {
+  #writeUniforms(look: Look, scale: number, off = this.#quality.off, stored?: number) {
     const queue = this.#device.queue
     const { width, height } = this.#canvas
     const { right, up, forward, position, distance, height: above } = this.camera
@@ -994,7 +1029,7 @@ export class Renderer {
   // Texels along each side of a face of the store.
   get #storeSize() {
     const { width, height } = this.#canvas
-    return Math.min(MAX_STORE_SIZE, 256 * Math.ceil(Math.min(width, height) / 256))
+    return Math.min(this.#quality.storeSize, 256 * Math.ceil(Math.min(width, height) / 256))
   }
 
   #clearStored() {
@@ -1033,7 +1068,8 @@ export class Renderer {
     const pixel = ((2 * TAN_HALF_FOV) / this.#canvas.height) * this.camera.height
     const magnified = ready.length < this.#storeMoves.length || stretches[best] <= MAX_STRETCH ? 1 : stretches[best]
     // At the lowest resolution it can still be too slow, so then the store can be less sharp.
-    const least = this.#scale > MIN_SCALE ? this.#scale : MIN_SCALE / 2
+    const { minScale } = this.#quality
+    const least = this.#scale > minScale ? this.#scale : minScale / 2
     return (pixel * this.#stores[best]!.texture.width) / 2 / magnified >= least ? best : undefined
   }
 
@@ -1143,25 +1179,25 @@ export class Renderer {
     this.#drawnScale = source === 'stored' ? 0 : scale
     // Also if it is only adding to the density map.
     const still = source === 'ready' || this.#lastFrame - this.#lastMotion > SETTLE_MS
-    const off = still && !this.#settling ? MIN_OFF : this.#off
+    const off = still && !this.#settling ? this.#quality.off : this.#off
     this.#writeUniforms(look, scale, off, source === 'stored' ? this.#bestStore() : undefined)
     const encoder = this.#device.createCommandEncoder()
 
     const all = this.#tree?.edges ?? 0
     const edges = still && !this.#settling ? all : Math.min(all, this.#edgeLimit)
-    this.#edgesRough = edges < all || off > MIN_OFF
+    this.#edgesRough = edges < all || off > this.#quality.off
     // Nothing is moving if this frame is only to add to the density map.
     const moving = this.#lastMotion === this.#lastFrame
     let groups = 0
-    if (source === 'density' && this.#points < DENSITY_POINTS && look.limitSetVisibility !== 'none') {
-      groups = moving ? this.#walkGroups : DENSITY_GROUPS
+    if (source === 'density' && this.#points < this.#allPoints && look.limitSetVisibility !== 'none') {
+      groups = moving ? this.#walkGroups : this.#quality.walkGroups
       this.#fillDensity(encoder, groups)
     }
     if (source !== 'ready') this.#drawLimit(encoder, scale, source)
     // After the limit set is drawn, to leave out what it hides.
     this.#cull(encoder, edges)
     let strips = 0
-    if ((source === 'exact' || source === 'stored') && this.#storeWanted() !== undefined) {
+    if ((source === 'stored' || (source === 'exact' && this.#quality.storeMoving)) && this.#storeWanted() !== undefined) {
       strips = source === 'stored' ? this.#storeRate : this.#animated ? ANIMATED_STORE_RATE : MOVING_STORE_RATE
       this.#fillStore(encoder, strips)
     }
@@ -1265,21 +1301,22 @@ export class Renderer {
   #adapt(time: number, edges: number, all: number, exact: boolean, groups: number) {
     if (exact) this.#exactTime = time
     const average = (this.#frameTime = 0.85 * this.#frameTime + 0.15 * time)
+    const { minScale, walkGroups, minWalkGroups, minEdges } = this.#quality
     let [scale, off, limit, walks] = [this.#scale, this.#off, this.#edgeLimit, this.#walkGroups]
     if (time > SLOW_FRAME * 1.5 || average > SLOW_FRAME) {
       // If it is far too slow, go straight to about the right amount.
       const change = time > 1.5 * SLOW_FRAME ? TARGET_FRAME / time : 0.64
       const most = MAX_OFF * Math.max(1, this.#canvas.height / MAX_OFF_HEIGHT)
-      if (groups > MIN_DENSITY_GROUPS) walks = Math.max(MIN_DENSITY_GROUPS, Math.floor(groups * change))
-      else if (off < most && edges > MIN_EDGES) off = Math.min(most, off / change)
-      else if (exact && scale > MIN_SCALE) scale = Math.max(MIN_SCALE, scale * Math.sqrt(change))
-      else if (average > CUT_FRAME && edges > MIN_EDGES) limit = Math.max(MIN_EDGES, Math.floor((edges * CUT_FRAME) / 2 / average))
+      if (groups > minWalkGroups) walks = Math.max(minWalkGroups, Math.floor(groups * change))
+      else if (off < most && edges > minEdges) off = Math.min(most, off / change)
+      else if (exact && scale > minScale) scale = Math.max(minScale, scale * Math.sqrt(change))
+      else if (average > CUT_FRAME && edges > minEdges) limit = Math.max(minEdges, Math.floor((edges * CUT_FRAME) / 2 / average))
     } else if (edges < all) {
       limit = Math.ceil(edges * 1.25)
     } else if (average < FAST_FRAME) {
       if (exact && scale < 1) scale = Math.min(1, scale * 1.25)
-      else if (off > MIN_OFF) off = Math.max(MIN_OFF, off / 1.25)
-      else if (groups > 0 && walks < DENSITY_GROUPS) walks = Math.min(DENSITY_GROUPS, Math.ceil(walks * 1.25))
+      else if (off > this.#quality.off) off = Math.max(this.#quality.off, off / 1.25)
+      else if (groups > 0 && walks < walkGroups) walks = Math.min(walkGroups, Math.ceil(walks * 1.25))
     }
     if (scale === this.#scale && off === this.#off && limit === this.#edgeLimit && walks === this.#walkGroups) return
     this.#scale = scale

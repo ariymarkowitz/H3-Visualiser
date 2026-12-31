@@ -30,12 +30,12 @@ function parseMatrixParam(raw: string | null): CMat | undefined {
   return list && unpackMatrix(list)
 }
 
-// The first is the default.
-function parseOption<T extends string>(raw: string | null, options: T[]): T {
-  return options.find(x => x === raw) ?? options[0]
+function parseOption<T extends string>(raw: string | null, options: T[], fallback = options[0]): T {
+  return options.find(x => x === raw) ?? fallback
 }
 
-export function parseInitialState(): UrlState {
+// The limit set is as given, unless the URL says otherwise.
+export function parseInitialState(limitSetVisibility: LimitSetVisibility): UrlState {
   const params = new URLSearchParams(window.location.search)
   const matrices: [CMat, CMat] = [mId(), mId()]
   // serializeState always writes the matrices, so without them both isometries start shown.
@@ -53,7 +53,7 @@ export function parseInitialState(): UrlState {
     matrices,
     showIso,
     limitSetColor: parseOption(params.get('color'), COLORS),
-    limitSetVisibility: parseOption(params.get('limit'), VISIBILITIES),
+    limitSetVisibility: parseOption(params.get('limit'), VISIBILITIES, limitSetVisibility),
     domainStyle: parseOption(params.get('domain'), DOMAIN_STYLES),
     inside: params.get('view') === 'inside',
     insideView: camera?.slice(3).some(x => x !== 0) ? camera : undefined,

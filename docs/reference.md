@@ -25,7 +25,7 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 
 - The 'Limit set colour' dropdown chooses how the limit set is coloured. 'By generator' colours each part by the first letter of the words leading to it, so the parts coloured for a generator g are where g maps the rest of the limit set (all but the part for its inverse). The next two letters shift the colour slightly, mixing roughly as paints do. If the group has relations, a point can have several such words, and one is chosen.
 
-- The 'Limit set visibility' dropdown hides the limit set, or draws it partly or fully opaque. 'Partial', the default, lets the graph show through, which is useful when the limit set is the whole sphere and hides it.
+- The 'Limit set visibility' dropdown hides the limit set, or draws it partly or fully opaque. 'Partial' lets the graph show through, which is useful when the limit set is the whole sphere and hides it. It is the default, except that the limit set starts hidden if the page starts in low quality.
 
 - The Poincare ball may be rotated by dragging the mouse, and scaled by scrolling. Scrolling in moves up to the surface of the ball, and the limit set stays sharp at any scale.
 - The matrices can also be changed by dragging the tree, where it meets the vertex in the middle. What can be dragged is highlighted.
@@ -52,6 +52,8 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
 - 'Copy URL reference' copies a link to the group as it is shown: with the settings of the outside view, or the place and direction of the camera in the inside view.
 
 - 'Theme' changes between light and dark.
+
+- 'Quality' is how much work goes into the picture. It starts as 'Low' on a phone (a small screen used with a finger), and 'High' on anything else. 'Low' draws fewer pixels, a graph of at most 15,000 vertices, and less detail far away in the inside view. The group, its type and its limit set are worked out in the same way.
 
 - The text in the corner of the picture says whether a Dirichlet domain was found for the group. If one was, the group is discrete (up to rounding error), the limit set is accurate, and the type of the group is given:
     - 'Finite'.
@@ -84,7 +86,7 @@ The orbit of any point accumulates only on the boundary sphere. The set of its a
     - Drag to look around. Scroll, pinch, or use WASD or the arrow keys to move, and E and Q to go up and down. R goes back to the start.
     - It needs a Dirichlet domain. If there is only an approximate one, the unfinished parts are behind a pink wall that the camera can't go through, with 'Under construction' signs on it. If the group isn't discrete, it has no quotient to show.
 
-The graph has every edge that is at least 0.0025 times as long as the ball is wide, up to about 600,000 vertices. If there are more, it has those closest to the middle, and it says 'limit reached'. This is only certain if there is a finished Dirichlet domain and no rotation in the group fixes the origin, but it is nearly always so for other discrete groups too. If the group isn't discrete, there is no end of edges near the middle, so it has words of up to 10 letters instead, without most of those past short edges. None of this affects the limit set.
+The graph has every edge that is at least 0.0025 times as long as the ball is wide, up to about 600,000 vertices. In low quality, that is 0.0075 times and 15,000 vertices. If there are more, it has those closest to the middle, and it says 'limit reached'. This is only certain if there is a finished Dirichlet domain and no rotation in the group fixes the origin, but it is nearly always so for other discrete groups too. If the group isn't discrete, there is no end of edges near the middle, so it has words of up to 10 letters instead, without most of those past short edges. None of this affects the limit set.
 
 A browser with WebGPU is needed.
 
@@ -125,6 +127,7 @@ A browser with WebGPU is needed.
 | `gpu/renderer.ts` | The outside view, with `tree.wgsl`, `cull.wgsl`, `cover.wgsl`, `sphere.wgsl`, `limit.wgsl`, `density.wgsl` and `domain.wgsl`. `common.wgsl` is added to the start of each of them |
 | `gpu/inside.ts`, `gpu/signs.ts` | The inside view, with `inside.wgsl` |
 | `gpu/faces.ts` | The faces of the domain, and the symbols on them |
+| `gpu/quality.ts` | What the 'Quality' setting changes |
 | `gpu/camera.ts`, `gpu/handles.ts` | Turning the ball, and dragging the tree |
 | `actions.svelte.ts`, `plot.svelte.ts`, `history.svelte.ts` | Actions, the plot, and undo and redo |
 | `urlState.ts`, `examples.ts` | The settings in the URL, and the examples |
@@ -138,12 +141,12 @@ A browser with WebGPU is needed.
 | `a`, `b` | The matrices, each as 8 numbers separated by spaces: the real and imaginary parts of each entry, by rows |
 | `showa`, `showb` | `1` to show the edges of that isometry, or `0` |
 | `color` | Limit set colour: `generator` or `plain` |
-| `limit` | Limit set visibility: `partial`, `full` or `none` |
+| `limit` | Limit set visibility: `partial`, `full` or `none`. Without it, this is `partial`, or `none` if the page starts in low quality |
 | `domain` | Dirichlet domain: `none`, `plain` or `colored` |
 | `view` | `inside` for the inside view |
 | `camera` | Where the inside view is from, as 7 numbers: the direction and distance from the middle of the domain, then a unit quaternion for how the camera is turned |
 
-If there is no `d`, both isometries are shown. `showa` and `showb` need to be there if it is.
+If there is no `a`, both isometries are shown. `showa` and `showb` need to be there if it is.
 
 ## Development
 

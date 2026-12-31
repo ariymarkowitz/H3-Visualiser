@@ -5,6 +5,7 @@ import { lorentz } from '../math/h3-math'
 import { minv, mmul, mnormalize, unpackMatrix, type CMat } from '../math/math'
 import { pinched, scrolled } from './camera'
 import { AXIS_COLOR, column, compose, negated, plus, product, readFaces, times, type Face, type Matrix, type Point } from './faces'
+import type { Quality } from './quality'
 import { MOST_SIGNS, signTexture } from './signs'
 import insideCode from './inside.wgsl?raw'
 import type { RGB } from './renderer'
@@ -38,7 +39,6 @@ const SPEED = 0.9
 const EASE_MS = 90
 // How long to wait after moving before drawing more smoothly.
 const SETTLE_MS = 120
-const STILL_SAMPLES = 3
 // The time to aim for on the GPU (ms), for a frame. While moving, the picture is drawn at a lower
 // resolution if needed. After, it is drawn in strips.
 const TARGET_FRAME = 12.5
@@ -48,7 +48,6 @@ const SLOW_FRAME = 15
 const RAISE = 1.15
 const RAISE_AFTER = 12
 const RETRY_AFTER = 150
-const MIN_SCALE = 0.35
 const MAX_STRIPS = 240
 
 const KEYS: Record<string, [number, number, number]> = {
@@ -75,6 +74,7 @@ export class InsideView {
   enabled = false
 
   #device: GPUDevice
+  #quality: Quality
   #canvas: HTMLCanvasElement
   #context: GPUCanvasContext
   #layout: GPUBindGroupLayout
@@ -86,6 +86,8 @@ export class InsideView {
   // The picture while moving, and the one at full size for when it is still.
   #moving: Picture | undefined
   #still: Picture | undefined
+  // Whether the one for when it is still shows what is there now, and not just in some strips.
+  #current = false
   #uniform: GPUBuffer
   #buffers: GPUBuffer[] = []
   #bindings: GPUBindGroup | undefined
@@ -131,7 +133,8 @@ export class InsideView {
   #sinceChange = 0
   #abort = new AbortController()
 
-  constructor(device: GPUDevice, canvas: HTMLCanvasElement, context: GPUCanvasContext, format: GPUTextureFormat, core: Core) {
+  constructor(device: GPUDevice, canvas: HTMLCanvasElement, context: GPUCanvasContext, format: GPUTextureFormat, core: Core, quality: Quality) {
+    this.#quality = quality
     this.#camera = new Camera(core)
     this.#device = device
     this.#canvas = canvas
@@ -153,9 +156,9 @@ export class InsideView {
       vertex: { module, entryPoint: 'vertex' },
       fragment: { module, entryPoint: 'fragment', targets: [{ format }], constants: { SAMPLES: samples, UNFINISHED: +unfinished, MANY_FACES: +many } },
     })
-    // These take a while, so they are made ahead of time. It doesn't matter if one fails here, as then it
-    // is made when it is needed.
-    for (const samples of [1, STILL_SAMPLES]) {
+    // These take a while, so they are made ahead of time, if the device isn't too slow for that as well. It
+    // doesn't matter if one fails here, as then it is made when it is needed.
+    for (const samples of quality.plain ? [] : [1, quality.samples]) {
       for (const [unfinished, many] of [[false, false], [false, true], [true, true]]) {
         device.createRenderPipelineAsync(this.#describePipeline(samples, unfinished, many))
           .then(pipeline => this.#pipelines.set(`${samples} ${unfinished} ${many}`, pipeline), () => {})
@@ -232,6 +235,15 @@ export class InsideView {
     this.#dirty = true
   }
 
+  // The domain has to be set again after this.
+  setQuality(quality: Quality) {
+    this.#quality = quality
+    this.#scale = 1
+    this.#time = TARGET_FRAME
+    this.#slowScale = Infinity
+    this.#sinceChange = 0
+  }
+
   // Back to where it started: near the middle, facing the nearest face.
   reset() {
     const [x, y, z] = this.#faces[0] ? times(this.#faces[0].normal, -1) : [0, 0, 1]
@@ -265,7 +277,7 @@ export class InsideView {
     this.#vertex = [x, y, z, t]
     this.#reach = reach
     this.#arcLists = arcLists
-    this.#many = reach > 0 || this.#faces.length > MANY_FACES
+    this.#many = this.#quality.plain || reach > 0 || this.#faces.length > MANY_FACES
     this.#camera.load(inside.scene)
     // The domain's middle can move when the group changes, but the camera stays where it was.
     if (this.#base && drag === this.#drag) this.#pose = compose(lorentz(mnormalize(mmul(minv(base), this.#base))), this.#pose)
@@ -322,13 +334,15 @@ export class InsideView {
       this.#lastMotion = time
       const scale = this.#scale
       this.#strip = 0
-      this.#samples = scale < 1 ? 1 : STILL_SAMPLES
+      this.#samples = scale < 1 ? 1 : this.#quality.samples
+      // It may already be as good as it gets.
+      if (scale === 1 && this.#samples === 1) this.#strip = this.#strips
       return { encoder: this.#draw(colors, scale, 1), ondone: time => this.#adapt(time, scale) }
     }
     if (!this.#bindings || time - this.#lastMotion <= SETTLE_MS) return undefined
-    if (this.#strip === this.#strips && this.#samples < STILL_SAMPLES) {
+    if (this.#strip === this.#strips && this.#samples < this.#quality.samples) {
       this.#strip = 0
-      this.#samples = STILL_SAMPLES
+      this.#samples = this.#quality.samples
     }
     if (this.#strip === 0) {
       const whole = (this.#time * this.#samples ** 2) / this.#scale ** 2
@@ -348,7 +362,7 @@ export class InsideView {
     let wanted = scale
     if (this.#time > SLOW_FRAME) {
       this.#slowScale = scale
-      wanted = Math.max(MIN_SCALE, scale * Math.sqrt(TARGET_FRAME / this.#time))
+      wanted = Math.max(this.#quality.minScale, scale * Math.sqrt(TARGET_FRAME / this.#time))
       this.#time *= (wanted / scale) ** 2
     } else if (this.#sinceChange >= (scale * RAISE < this.#slowScale ? RAISE_AFTER : RETRY_AFTER)) {
       wanted = Math.min(1, scale * RAISE)
@@ -439,7 +453,9 @@ export class InsideView {
     pass.draw(3)
     pass.end()
     // The one from while it was moving stays until there is a whole picture to take its place.
-    if (strip !== undefined && samples < STILL_SAMPLES && strip < this.#strips - 1) return encoder
+    if (strip === undefined) this.#current = scale === 1
+    else if (strip === this.#strips - 1) this.#current = true
+    if (strip !== undefined && !this.#current) return encoder
 
     const show = begin(this.#context.getCurrentTexture())
     show.setPipeline(this.#showPipeline)
