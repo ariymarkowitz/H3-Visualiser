@@ -18,23 +18,23 @@ It doesn't run very well on a phone anymore. I might try to make it work better 
 
 ### Orbit map
 
-One way to visualise any group of isometries is through an *orbit map*. This is a graph mapped to the plane, where the vertices are orbits of a chosen vertex $x$ (the 'origin'), and edges join $gx$ to $gsx$, where $s$ is a generator. This is a map of the *[Cayley graph](https://en.wikipedia.org/wiki/Cayley_graph)* A path in this graph corresponds to a [word](https://en.wikipedia.org/wiki/Word_%28group_theory%29) in the generating set. In this program, we include the inverse of the provided generators in the Cayley graph.
+One way to visualise any group of isometries is through an *orbit map*. This is a graph mapped to hyperbolic space, where the vertices are the points in the orbit of a chosen point $x$ (the 'origin'), and edges join $gx$ to $gsx$, where $s$ is a generator. This is a map of the *[Cayley graph](https://en.wikipedia.org/wiki/Cayley_graph)*. A path in this graph corresponds to a [word](https://en.wikipedia.org/wiki/Word_%28group_theory%29) in the generating set. In this program, we include the inverse of the provided generators in the Cayley graph.
 
 ### Limit set
 
-As you apply the generators to points in sequence, they often tend towards a point on the boundary at infinity (in usual hyperbolic distance the boundary is 'infinitely far away', but we can still tend towards it topologically, or by looking at where the points go in a model such as the [Poincaré ball](https://en.wikipedia.org/wiki/Poincar%C3%A9_disk_model)). The set of limit points of the orbit of a given point in the space (for a discrete group, it doesn't matter which point you choose) is the *[limit set](https://en.wikipedia.org/wiki/Kleinian_group#Definitions)*. For some groups this set looks like a [cantor set](https://en.wikipedia.org/wiki/Cantor_set); for others, it might look like a continuous curve, or fill the entire boundary.
+As you apply the generators to points in sequence, they often tend towards a point on the boundary at infinity (in usual hyperbolic distance the boundary is 'infinitely far away', but we can still tend towards it topologically, or by looking at where the points go in a model such as the [Poincaré ball](https://en.wikipedia.org/wiki/Poincar%C3%A9_disk_model)). The set of limit points of the orbit of a given point in the space (for a discrete group, it doesn't matter which point you choose) is the *[limit set](https://en.wikipedia.org/wiki/Kleinian_group#Definitions)*. For some groups this set looks like a [Cantor set](https://en.wikipedia.org/wiki/Cantor_set); for others, it might look like a continuous curve, or fill the entire boundary.
 
 ### Dirichlet domain
 
 The *[Dirichlet domain](https://en.wikipedia.org/wiki/Dirichlet_domain)* of a [discrete group](https://en.wikipedia.org/wiki/Discrete_group) is the set consisting of every point that is closer to the origin than any other point in its orbit. This is a solid consisting of flat faces, and possibly components of the boundary at infinity, and *[cusps](https://en.wikipedia.org/wiki/Cusp_neighborhood)* where faces meet 'at infinity'.
 
-The dirichlet domain of a group $G$ tiles the hyperbolic space, in which each tile is a translate by a unique element of $G$. The tiling is given by side pairings, which are also isometries that together generate $G$.Conversely, by the Poincaré Polyhedron Theorem, if you start with a polyhedron and side pairings that match up properly, then the sides pairings give you a discrete group. This is how the app checks its result.
+The Dirichlet domain of a group $G$ tiles the hyperbolic space, in which each tile is a translate by a unique element of $G$. The tiling is given by side pairings, which are also isometries that together generate $G$. Conversely, by the Poincaré Polyhedron Theorem, if you start with a polyhedron and side pairings that match up properly, then the side pairings give you a discrete group. This is how the app checks its result.
 
 For this reason, if you want to understand the structure of a discrete group, you get pretty much everything you could want through its Dirichlet domain.
 
 ### Quotient space
 
-If you take the quotient of hyperbolic space by a discrete group $G$, you get the [quotient space](https://en.wikipedia.org/wiki/Quotient_space_%28topology%29) of $G$. This space corresponds to the closure of the Dirichlet domain where we identify the sides that pair together, so that you can 'wrap around' the space. This space is an *[orbifold](https://en.wikipedia.org/wiki/Orbifold)*: it contains tubes that open out to infinity, cusps that contract to a point at infinity, and *cone points* around which a rotation of a fraction of a circle will bring you back to where you started.
+If you take the quotient of hyperbolic space by a discrete group $G$, you get the [quotient space](https://en.wikipedia.org/wiki/Quotient_space_%28topology%29) of $G$. This space corresponds to the closure of the Dirichlet domain where we identify the sides that pair together, so that you can 'wrap around' the space. This space is an *[orbifold](https://en.wikipedia.org/wiki/Orbifold)*: it can contain tubes that open out to infinity, cusps that contract to a point at infinity, and *cone axes*, lines around which a rotation of a fraction of a circle will bring you back to where you started.
 
 ## How to use the visualiser
 
@@ -94,7 +94,7 @@ A list of modifications you can make to the group. These currently only apply to
 
 This shows the group as seen in the Poincaré ball model.
 
-- The Poincare ball may be rotated by dragging the mouse, and scaled by scrolling.
+- The Poincaré ball may be rotated by dragging the mouse, and scaled by scrolling.
 
 - The matrices can also be changed by dragging the vertices in the tree that are adjacent to the origin vertex, and dragging the corresponding edge to apply a rotation. The position and rotation of these vertices uniquely determine the generators, except for those that fix the origin. 
 
@@ -102,7 +102,7 @@ This shows the group as seen in the Poincaré ball model.
 
 - The limit set shows on the boundary when the group is discrete, and as a density map when the group is indiscrete.
 
-- The dirichlet domain shows as a set of sides. The app cannot compute every side for a geometrically infinite group; instead, an approximation is made and the unfinished region is covered in pink.
+- The Dirichlet domain shows as a set of sides. The app cannot compute every side for a geometrically infinite group; instead, an approximation is made and the unfinished region is covered in pink.
 
 #### Settings
 
@@ -119,7 +119,7 @@ This shows a discrete group as it looks from the inside of the quotient space. Y
 The space is rendered with true [geodesics](https://en.wikipedia.org/wiki/Geodesic), which means light follows straight lines. Equivalently you are always at the centre of a Poincaré ball.
 As in the outside view, the orbits of the origin and the corresponding edges in the Cayley graph are visible.
 
-Each connected component of the boundary is visible as a different coloured sky. Edges of the dirichlet domain in the space are black lines, while edges at infinity are grey lines painted on the sky. The faces have a coloured border inside the corresponding edges, and they are slightly tinted in their colour. The pink region is a wall that can't be passed through in geometrically infinite groups, where the full domain cannot be constructed. Gold rods show rotation axes.
+Each connected component of the boundary is visible as a different coloured sky. Edges of the Dirichlet domain in the space are black lines, while edges at infinity are grey lines painted on the sky. The faces have a coloured border inside the corresponding edges, and they are slightly tinted in their colour. The pink region is a wall that can't be passed through in geometrically infinite groups, where the full domain cannot be constructed. Gold rods show rotation axes.
 
 ### More settings
 
@@ -141,3 +141,9 @@ There are a lot of optimisations described in the [reference page](docs/referenc
 `npm install`, then `npm run dev`.
 
 The compiled `src/lib/core/h3_core.wasm` is checked in, so Rust is only needed to change the code in `wasm/`. After changing it, run `npm run build:wasm`, which needs Rust with the `wasm32-unknown-unknown` target. `npm run test:wasm` checks the results against groups whose limit sets are known.
+
+## Further online reading
+
+- [A Crash Course on Kleinian Groups](https://indico.ictp.it/event/a04195/session/7/contribution/5/material/0/0.pdf) by Caroline Series: short lecture notes that cover most of the ideas used here, including limit sets, Dirichlet domains, cusps and degenerate groups.
+- [The Geometry and Topology of Three-Manifolds](https://library.slmath.org/books/gt3m/) by William Thurston: the classic notes, with chapters on Kleinian groups and orbifolds.
+- [Indra's Pearls](http://klein.math.okstate.edu/IndrasPearls/) by David Mumford, Caroline Series and David Wright: a friendly book about drawing limit sets. The book is not available online, but there are nice illustrations and resources on the website.
