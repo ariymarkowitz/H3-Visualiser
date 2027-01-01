@@ -78,8 +78,8 @@ export class InsideView {
   #canvas: HTMLCanvasElement
   #context: GPUCanvasContext
   #layout: GPUBindGroupLayout
-  // For each number of samples, and kind of domain.
-  #pipelines = new Map<string, GPURenderPipeline>()
+  // For each number of samples, and kind of domain. They are undefined while they are being made.
+  #pipelines = new Map<string, GPURenderPipeline | undefined>()
   #describePipeline: (samples: number, unfinished: boolean, many: boolean) => GPURenderPipelineDescriptor
   #showPipeline: GPURenderPipeline
   #sampler: GPUSampler
@@ -156,14 +156,6 @@ export class InsideView {
       vertex: { module, entryPoint: 'vertex' },
       fragment: { module, entryPoint: 'fragment', targets: [{ format }], constants: { SAMPLES: samples, UNFINISHED: +unfinished, MANY_FACES: +many } },
     })
-    // These take a while, so they are made ahead of time, if the device isn't too slow for that as well. It
-    // doesn't matter if one fails here, as then it is made when it is needed.
-    for (const samples of quality.plain ? [] : [1, quality.samples]) {
-      for (const [unfinished, many] of [[false, false], [false, true], [true, true]]) {
-        device.createRenderPipelineAsync(this.#describePipeline(samples, unfinished, many))
-          .then(pipeline => this.#pipelines.set(`${samples} ${unfinished} ${many}`, pipeline), () => {})
-      }
-    }
     this.#showPipeline = device.createRenderPipeline({
       layout: 'auto',
       vertex: { module, entryPoint: 'vertex' },
@@ -330,6 +322,7 @@ export class InsideView {
   frame(time: number, dt: number, colors: Colors): { encoder: GPUCommandEncoder; ondone?: (time: number) => void } | undefined {
     if (this.#fly(dt)) this.#dirty = true
     if (this.#dirty) {
+      if (this.#bindings && !this.#pipeline(1)) return undefined
       this.#dirty = false
       this.#lastMotion = time
       const scale = this.#scale
@@ -348,7 +341,7 @@ export class InsideView {
       const whole = (this.#time * this.#samples ** 2) / this.#scale ** 2
       this.#strips = Math.min(MAX_STRIPS, this.#canvas.height, Math.ceil(whole / TARGET_FRAME))
     }
-    if (this.#strip >= this.#strips) return undefined
+    if (this.#strip >= this.#strips || !this.#pipeline(this.#samples)) return undefined
     return { encoder: this.#draw(colors, 1, this.#samples, this.#strip++) }
   }
 
@@ -397,12 +390,19 @@ export class InsideView {
     return { texture, bindings }
   }
 
-  #pipeline(samples: number) {
+  // The pipeline for the domain there is now, or undefined if it isn't ready yet. Each takes a while to make,
+  // and Safari can't draw anything else in the meantime, so they are only made once they are needed.
+  #pipeline(samples: number): GPURenderPipeline | undefined {
     const unfinished = this.#reach > 0
     const key = `${samples} ${unfinished} ${this.#many}`
-    const pipeline = this.#pipelines.get(key) ?? this.#device.createRenderPipeline(this.#describePipeline(samples, unfinished, this.#many))
-    this.#pipelines.set(key, pipeline)
-    return pipeline
+    if (!this.#pipelines.has(key)) {
+      this.#pipelines.set(key, undefined)
+      const description = this.#describePipeline(samples, unfinished, this.#many)
+      this.#device.createRenderPipelineAsync(description)
+        .catch(() => this.#device.createRenderPipeline(description))
+        .then(pipeline => this.#pipelines.set(key, pipeline))
+    }
+    return this.#pipelines.get(key)
   }
 
   // Draws the picture at `scale` times the size of the canvas. If given a strip, draws only that
@@ -448,7 +448,7 @@ export class InsideView {
       const [top, bottom] = [strip, strip + 1].map(i => Math.round((height * i) / this.#strips))
       pass.setScissorRect(0, top, width, bottom - top)
     }
-    pass.setPipeline(this.#pipeline(samples))
+    pass.setPipeline(this.#pipeline(samples)!)
     pass.setBindGroup(0, this.#bindings)
     pass.draw(3)
     pass.end()

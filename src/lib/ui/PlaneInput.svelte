@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { devicePixelRatio } from 'svelte/reactivity/window'
   import { getTheme } from '../../style/themes/themes.svelte'
   import { cadd, cEqualOpt, cequal, complex, cnormsq, crmul, csub, type Complex } from '../math/math'
   import { useAnimationTimer } from '../utils/useAnimationTimer.svelte'
@@ -29,7 +30,7 @@
   let canvas: HTMLCanvasElement
 
   function syncCanvasSize() {
-    const dpr = window.devicePixelRatio || 1
+    const dpr = devicePixelRatio.current ?? 1
     const [w, h] = [canvas.clientWidth, canvas.clientHeight].map(n => Math.round(n * dpr))
     // Setting the size clears the canvas, and it is only redrawn if the size changes.
     if (w === width && h === height) return
@@ -171,10 +172,13 @@
       : freeTarget
   })
 
+  // This also runs when the pixel ratio changes, which the observer below doesn't see.
+  // Safari can't observe device pixels: it throws an error if asked to.
+  $effect(syncCanvasSize)
+
   onMount(() => {
-    syncCanvasSize()
     const resizeObserver = new ResizeObserver(syncCanvasSize)
-    resizeObserver.observe(canvas, {box: 'device-pixel-content-box'})
+    resizeObserver.observe(canvas)
     return () => resizeObserver.disconnect()
   })
 </script>
