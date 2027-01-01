@@ -169,7 +169,7 @@
     if (!isoFocus) return []
     const { id, elt } = isoFocus
     return [
-      plot.on ? { name: 'Hide plot', act: plot.hide } : { name: 'Plot where it isn’t discrete', act: plot.start },
+      plot.on ? { name: 'Hide plot', act: plot.hide } : { name: 'Plot indiscrete region', act: plot.start },
       { name: 'Move to boundary', act: () => { animateIdx = undefined; plot.move(!!status?.guess && status.guess !== 'finite') } },
       { name: 'Make determinant 1', act: () => matrixMakeDeterminantOne(id, elt) },
     ]
