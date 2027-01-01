@@ -63,11 +63,11 @@ The text in the corner of the picture says whether a Dirichlet domain was found 
 - '[Elementary](https://en.wikipedia.org/wiki/Kleinian_group#Elementary_and_reducible_Kleinian_groups)': infinite, but preserving a point or a pair of points of the sphere.
 - 'Finite volume': the quotient of H3 by the group has finite volume, and the limit set is the whole sphere.
 - '[Schottky](https://en.wikipedia.org/wiki/Schottky_group)': free, with every element [loxodromic](https://en.wikipedia.org/wiki/M%C3%B6bius_transformation#Loxodromic_transforms). The limit set is a Cantor set.
-- '[Fuchsian](https://en.wikipedia.org/wiki/Fuchsian_group)': preserves a circle on the sphere, and each side of it. ('Extended Fuchsian' groups swap the sides.)
+- '[Fuchsian](https://en.wikipedia.org/wiki/Fuchsian_group)': preserves a circle on the sphere, and the hemisphere to each side. ('Extended Fuchsian' groups swap the sides.)
 - '[Quasifuchsian](https://en.wikipedia.org/wiki/Quasi-Fuchsian_group)': a punctured torus group whose limit set is a closed curve that isn't a circle. (Other quasifuchsian groups aren't recognised.)
 - '[Geometrically finite](https://en.wikipedia.org/wiki/Geometric_finiteness)': any other group with a finite-sided domain.
 
-'Details' shows more, such as the name of a finite or elementary group, the number of cusps, the orders of rotations, and the volume of the quotient. All of this is worked out numerically, so a group extremely close to one of another type can be taken for it.
+'Details' shows more, such as the name of a finite or elementary group, the number of cusps, the orders of rotations, and the volume of the quotient. All of this is worked out numerically, so a group might be classified as a different type if it's extremely close to it.
 
 If no domain was found, there are the following cases:
 - The group is shown not to be discrete, for one of various possible reasons (eg. there is a violation of [Jørgensen's inequality](https://en.wikipedia.org/wiki/J%C3%B8rgensen%27s_inequality), or there is an [elliptic](https://en.wikipedia.org/wiki/M%C3%B6bius_transformation#Elliptic_transforms) element that looks like it has infinite order).
